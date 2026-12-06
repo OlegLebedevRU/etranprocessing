@@ -558,14 +558,29 @@ class VideoContractOrchestrator:
         ):
             verify_browser_codec(browser_codecs, "h264", legacy=True)
             return None
-        available = await self.availability(
-            sn,
-            source_id,
-            profile_id,
-            org_id,
-            user,
-            codec=requested_codec,
-        )
+
+        async def checked_availability(codec: str) -> dict[str, Any]:
+            for refresh in (False, True):
+                result = await self.availability(
+                    sn, source_id, profile_id, org_id, user, codec=codec, fresh=refresh
+                )
+                capability = result.get("capability")
+                if (
+                    capability
+                    and agent.get("agent_instance_id")
+                    and capability["agent_instance_id"] != agent["agent_instance_id"]
+                ):
+                    raise HTTPException(409, detail={"code": "capability_mismatch"})
+                if not (
+                    source_id.startswith("disp:")
+                    and result.get("hevc_available")
+                    and capability
+                    and capability.get("admission_clock") == "issuer_monotonic_v1"
+                ):
+                    break
+            return result
+
+        available = await checked_availability(requested_codec)
         if (
             requested_codec == "h264"
             and available["reason_code"] == "negotiation_unavailable"
@@ -574,26 +589,38 @@ class VideoContractOrchestrator:
             # negotiated_v2 proves an old agent. Never use it for explicit HEVC.
             verify_browser_codec(browser_codecs, "h264", legacy=True)
             return None
-        if policy == "auto" and available["reason_code"] in (
-            "no_hardware_mft",
-            "profile_unsupported",
-            "os_api_unavailable",
-            "server_hevc_unavailable",
+        capability = available.get("capability")
+        unknown_desktop_hevc = (
+            source_id.startswith("disp:")
+            and available["reason_code"] == "unknown"
+            and capability is not None
+            and capability.get("source_id") == source_id
+            and any(
+                entry["codec"] == "h265"
+                and entry["status"] != "ready"
+                and entry["reason_code"] == "unknown"
+                for entry in capability["video"]
+            )
+        )
+        if (
+            policy == "auto"
+            and requested_codec == "h265"
+            and (
+                unknown_desktop_hevc
+                or available["reason_code"]
+                in (
+                    "no_hardware_mft",
+                    "profile_unsupported",
+                    "os_api_unavailable",
+                    "server_hevc_unavailable",
+                )
+            )
         ):
             requested_codec = "h264"
-            available = await self.availability(
-                sn, source_id, profile_id, org_id, user, codec="h264"
-            )
+            available = await checked_availability(requested_codec)
         # Native 1.13.54 advertises only HEVC through v3. Its existing H264
         # adapter remains usable. Prefer a real v3 H264 track when advertised;
         # never mask a stale/mismatched capability or a declared encoder failure.
-        if (
-            agent.get("agent_instance_id")
-            and available.get("capability")
-            and available["capability"]["agent_instance_id"]
-            != agent["agent_instance_id"]
-        ):
-            raise HTTPException(409, detail={"code": "capability_mismatch"})
         if (
             requested_codec == "h264"
             and available["reason_code"] == "profile_unsupported"
@@ -604,21 +631,6 @@ class VideoContractOrchestrator:
         ):
             verify_browser_codec(browser_codecs, "h264", legacy=True)
             return None
-        if (
-            source_id.startswith("disp:")
-            and available.get("hevc_available")
-            and (available.get("capability") or {}).get("admission_clock")
-            == "issuer_monotonic_v1"
-        ):
-            available = await self.availability(
-                sn,
-                source_id,
-                profile_id,
-                org_id,
-                user,
-                fresh=True,
-                codec=available["track"]["codec"],
-            )
         if not available["hevc_available"]:
             raise HTTPException(
                 422,
