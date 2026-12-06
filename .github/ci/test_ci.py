@@ -236,6 +236,17 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(result["services"]["menubuilder-backend"]["image"], "new")
         self.assertNotIn("menubuilder-backend", original["services"])
 
+    def test_desktop_transport_only_in_backend_candidate(self):
+        old = {"services": {"menubuilder-backend": {"environment": {"OTHER": "keep"}}}}
+        candidate = update_override(old, "menubuilder-backend", "new", candidate=True)
+        self.assertEqual(candidate["services"]["menubuilder-backend"]["environment"], {
+            "OTHER": "keep", "VIDEO_PROXY_RTP_PORT": "5004", "VIDEO_PROXY_RTCP_PORT": "5005",
+        })
+        previous = update_override(old, "menubuilder-backend", "old")
+        self.assertEqual(previous["services"]["menubuilder-backend"]["environment"], {"OTHER": "keep"})
+        signer = update_override(old, "jwt-issuer-signer", "new", candidate=True)
+        self.assertNotIn("environment", signer["services"]["jwt-issuer-signer"])
+
     def test_compose_uses_explicit_project_and_override(self):
         command = compose_command("l4media-ingress", Path("images.json"))
         self.assertEqual(command[:4], ["sudo", "-n", "docker", "compose"])
