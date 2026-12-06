@@ -40,9 +40,14 @@ def image_reference(component, revision, digest):
     return f"{REGISTRY}/{component}@{digest}"
 
 
-def update_override(previous, service, image):
+def update_override(previous, service, image, *, candidate=False):
     result = copy.deepcopy(previous)
-    result.setdefault("services", {})[service] = {"image": image}
+    spec = result.setdefault("services", {}).setdefault(service, {})
+    spec["image"] = image
+    if candidate and service == "menubuilder-backend":
+        spec.setdefault("environment", {}).update(
+            VIDEO_PROXY_RTP_PORT="5004", VIDEO_PROXY_RTCP_PORT="5005"
+        )
     return result
 
 
@@ -188,7 +193,7 @@ def deploy_service(component, image, revision):
             raise RuntimeError("Expected exactly one existing service container")
         old_image = docker("inspect", "--format", "{{.Config.Image}}", container, capture=True)
         previous = update_override(previous, service, old_image)
-        updated = update_override(updated, service, image)
+        updated = update_override(updated, service, image, candidate=True)
     candidate = STATE / (component + "-candidate.json")
     atomic_json(candidate, updated)
     command = compose_command(component, candidate)
