@@ -391,6 +391,21 @@ async def test_auto_without_hevc_selects_existing_h264_adapter(context, reason):
 
 
 @pytest.mark.anyio
+async def test_auto_unknown_desktop_hevc_uses_existing_h264_adapter(context):
+    service, args, trace, inventory = context
+    capability = inventory["video_capabilities"]
+    args["source_id"] = capability["source_id"] = "disp:secondary"
+    capability["video"][0].update(
+        status="unknown", reason_code="unknown", profiles=[], probe_evidence="none"
+    )
+    assert await service.start(**dict(args, policy="auto")) is None
+    assert not any(action == "start" for _, action, _ in trace)
+    with pytest.raises(HTTPException) as error:
+        await service.start(**dict(args, policy="h265"))
+    assert error.value.detail["code"] == "unknown"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "change",
     [{"h264": False}, {"h264": "true"}, {"unexpected": True}],
