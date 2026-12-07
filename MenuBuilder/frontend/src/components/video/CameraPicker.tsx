@@ -8,6 +8,7 @@ import "./camera-workspace.css";
 export function CameraPicker({ devices, terminalAddresses, terminalNames = {}, selectedDevice, onSelectDevice, loading, onRefresh }: TerminalListProps) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
+  const [view, setView] = useState("grid");
   const online = devices.filter(d => d.status === "online").length;
   const filtered = useMemo(() => devices.filter(d => {
     const state = d.status === "online" ? "online" : "offline";
@@ -23,7 +24,8 @@ export function CameraPicker({ devices, terminalAddresses, terminalNames = {}, s
       { value: "all", label: `Все · ${devices.length}` }, { value: "online", label: `В сети · ${online}` },
       { value: "offline", label: `Офлайн · ${devices.length - online}` },
     ]} />
-    <Spin spinning={!!loading}><div className="camera-picker-list" role="list" aria-label="Камеры">
+    <Segmented aria-label="Вид каталога камер" value={view} onChange={setView} options={[{ value: "grid", label: "Сетка" }, { value: "list", label: "Список" }]} />
+    <Spin spinning={!!loading}><div className={`camera-picker-list camera-picker-${view}`} role="list" aria-label="Камеры">
       {!filtered.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Камеры не найдены" />}
       {filtered.map(device => <div role="listitem" key={device.device_id}><button type="button"
         className={`camera-picker-item ${selectedDevice?.device_id === device.device_id ? "selected" : ""}`}

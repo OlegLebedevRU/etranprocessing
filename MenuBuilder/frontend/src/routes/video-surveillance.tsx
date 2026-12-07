@@ -7,12 +7,15 @@ import {
   Alert,
   Button,
   Card,
-  Drawer,
+  Tree,
+  Table,
+  Input,
+  Empty,
   Grid,
   message,
   Typography,
 } from "antd";
-import { UnorderedListOutlined } from "@ant-design/icons";
+import { DesktopOutlined, VideoCameraOutlined } from "@ant-design/icons";
 import {
   DeviceListItem,
   getDevices,
@@ -46,7 +49,7 @@ import { hasPermission, PERMISSION_VIDEO_VIEW } from "../utils/permissions";
 
 // Новые переработанные UX/UI компоненты
 import { CameraPicker } from "../components/video/CameraPicker";
-import { TerminalList } from "../components/video/TerminalList";
+import { getCameraName, getDisplayName } from "../components/video/SourceSelector";
 import { VideoToolbar } from "../components/video/VideoToolbar";
 import { selectableDevices } from "../utils/terminalPresentation";
 import { VideoPlayerScreen } from "../components/video/VideoPlayerScreen";
@@ -194,15 +197,12 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   const [cameraSettingsBusy, setCameraSettingsBusy] = useState(false);
   const [showCameraStats, setShowCameraStats] = useState(false);
 
-  useEffect(() => {
-    if (cameraOnly && selectedDevice) {
-      try { sessionStorage.setItem(`camera-selection:${orgId}`, String(selectedDevice.device_id)); } catch { /* Selection need not be persisted. */ }
-      setIsDeviceDrawerOpen(false);
-    }
-  }, [cameraOnly, orgId, selectedDevice?.device_id]);
-
-  // Мобильный / планшетный Drawer выбора терминала
-  const [isDeviceDrawerOpen, setIsDeviceDrawerOpen] = useState(!searchParams.has("device_id") && !searchParams.has("sn"));
+  const [treeVisible, setTreeVisible] = useState(true);
+  const [query, setQuery] = useState("");
+  const [openedSource, setOpenedSource] = useState("");
+  const [cameraCatalog, setCameraCatalog] = useState(!searchParams.has("device_id") && !searchParams.has("sn"));
+  const pendingDesktop = useRef<{ device: number; source: string } | null>(null);
+  const pendingCamera = useRef<number | null>(null);
   const [displayMode, setDisplayMode] = useState<"fit" | "native">("fit");
   const [freshFrames, setFreshFrames] = useState(false);
   const [videoResolution, setVideoResolution] = useState("");
@@ -302,11 +302,6 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         if (prev && allItems.some((d) => d.device_id === prev.device_id)) {
           return allItems.find(d => d.device_id === prev.device_id) || null;
         }
-        if (cameraOnly) {
-          let previous = "";
-          try { previous = sessionStorage.getItem(`camera-selection:${orgId}`) || ""; } catch { /* Optional selection hint. */ }
-          return allItems.find(d => String(d.device_id) === previous) || (allItems.length === 1 ? allItems[0] : null);
-        }
         return null;
       });
     } catch (err: any) {
@@ -324,9 +319,6 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     return () => { deviceGeneration.current += 1; };
   }, [loadDevices, userLoading]);
 
-  useEffect(() => {
-    if (!loadingDevices && !selectedDevice) setIsDeviceDrawerOpen(true);
-  }, [loadingDevices, selectedDevice]);
 
   // Обработчики кликов удалённого управления
   const handleClickResult = useCallback((res: ClickResult) => {
@@ -567,7 +559,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           setSelectedSourceKey(`${streamInfo.mode}:${streamInfo.source_id}`);
         } else if (displays.length > 0) {
           const primary = displays.find((d: DisplaySource) => d.is_primary || d.primary) || displays[0];
-          setSelectedSourceKey(`desktop:${primary.id || primary.desktop_id || "0"}`);
+          setSelectedSourceKey(current => displays.some((d, i) => current === `desktop:${d.id || d.desktop_id || i}`) || cameras.some((c, i) => current === `usb-camera:${c.id || c.camera_id || i}`) ? current : `desktop:${primary.id || primary.desktop_id || "0"}`);
         } else if (cameras.length > 0) {
           setSelectedSourceKey(`usb-camera:${cameras[0].id || cameras[0].camera_id || "0"}`);
         }
@@ -725,7 +717,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   // Смена выбранного терминала
   const handleSelectDevice = async (device: DeviceListItem) => {
     if (selectionPending.current) return;
-    setIsDeviceDrawerOpen(false);
+
     if (selectedDevice?.device_id === device.device_id) return;
     selectionPending.current = true;
     try {
@@ -739,10 +731,6 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       setDisplayMode("fit");
       setStatusText("Не запущена");
 
-    // Автоматическое подключение для зрителя (viewer)
-      if (!cameraOnly && isViewer && canView && device.status === "online") {
-        void handleViewerConnect(device.device_id);
-      }
     } finally {
       selectionPending.current = false;
     }
@@ -818,7 +806,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   );
 
   // Запуск трансляции оператором
-  const handleOperatorStart = async () => {
+  const startSource = async (source: string) => {
     if (startAttemptRef.current || coordinatorRef.current.session) return;
     terminalFailureRef.current = false;
     if (!selectedDevice) return;
@@ -866,9 +854,9 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       setStatusText("Подготовка медиаканала (маршрутизация)...");
 
       // 3. Определение режима и запуск видеопотока на терминале
-      const colonIdx = selectedSourceKey.indexOf(":");
-      const mode = colonIdx !== -1 ? selectedSourceKey.slice(0, colonIdx) : "desktop";
-      const source_id = colonIdx !== -1 ? selectedSourceKey.slice(colonIdx + 1) : "0";
+      const colonIdx = source.indexOf(":");
+      const mode = colonIdx !== -1 ? source.slice(0, colonIdx) : "desktop";
+      const source_id = colonIdx !== -1 ? source.slice(colonIdx + 1) : "0";
       const qualityWriterKey = cameraOnly || mode === "desktop" ? crypto.randomUUID() : undefined;
       setStatusText("Запуск видеопотока на терминале...");
 
@@ -1123,57 +1111,112 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
 
   const isCameraMode = activeStream?.mode === "usb-camera";
 
-  return (
-    <div style={{ padding: "0 0 12px" }}>
-      {/* Основная адаптивная раскладка */}
-      <div
-        style={{
-          display: "flex",
-          gap: 8,
-          alignItems: "flex-start",
-          marginTop: 8,
-        }}
-      >
-        {/* Левая панель списка терминалов (видна на Desktop) */}
-        <Drawer
-          title={cameraOnly ? "Выбор камеры" : "Выбор терминала"}
-          placement="left"
-          open={isDeviceDrawerOpen}
-          onClose={() => setIsDeviceDrawerOpen(false)}
-          width={screens.xs ? "85%" : 360}
-          styles={{ body: { padding: 12 } }}
-        >
-          {(cameraOnly ? <CameraPicker
-            devices={devices} terminalAddresses={terminalAddresses} terminalNames={terminalNames}
-            selectedDevice={selectedDevice} loading={loadingDevices} onRefresh={loadDevices}
-            onSelectDevice={dev => { void handleSelectDevice(dev); setIsDeviceDrawerOpen(false); }} /> : <TerminalList
-            initialFilter="online"
-            devices={devices}
-            terminalAddresses={terminalAddresses}
-            terminalNames={terminalNames}
-            selectedDevice={selectedDevice}
-            onSelectDevice={(dev) => {
-              void handleSelectDevice(dev);
-              setIsDeviceDrawerOpen(false);
-            }}
-            loading={loadingDevices}
-            onRefresh={loadDevices}
-            maxHeight="calc(100vh - 180px)"
-          />)}
-        </Drawer>
+  const handleOperatorStart = () => startSource(selectedSourceKey);
+  useEffect(() => {
+    if (!cameraOnly || !selectedDevice || pendingCamera.current !== selectedDevice.device_id ||
+        inventoryDeviceId !== selectedDevice.device_id || loadingInventory || cameraSettingsBusy) return;
+    pendingCamera.current = null;
+    if (!canView || selectedDevice.is_blocked || selectedDevice.status !== "online") return;
+    if (isOperator && nativeStartReady) void handleOperatorStart();
+    else if (isViewer) void handleViewerConnect(selectedDevice.device_id);
+    else message.info("Источник камеры пока недоступен");
+  });
+  useEffect(() => {
+    const intent = pendingDesktop.current;
+    if (!intent || intent.device !== selectedDevice?.device_id || intent.source !== selectedSourceKey) return;
+    pendingDesktop.current = null;
+    if (isOperator) void startSource(intent.source);
+    else if (isViewer) void handleViewerConnect(intent.device);
+  });
+  const busy = streamStage === "starting" || streamStage === "stopping";
+  const sources = inventoryDeviceId === selectedDevice?.device_id ? [
+    ...(inventory?.displays || []).map((d, i) => ({
+      key: `desktop:${d.id || d.desktop_id || i}`, name: getDisplayName(d, i),
+      detail: [d.resolution || (d.width && d.height ? `${d.width}×${d.height}` : ""), (d.primary || d.is_primary) && "Основной"].filter(Boolean).join(" · "), disabled: false,
+    })),
+    ...(inventory?.cameras || []).map((c, i) => ({
+      key: `usb-camera:${c.id || c.camera_id || i}`, name: getCameraName(c, i), detail: "USB", disabled: c.available === false,
+    })),
+  ] : [];
+  const visibleDevices = devices.filter(d => [d.device_id, d.sn, terminalNames[d.device_id], terminalAddresses[d.device_id]]
+    .join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const selectDevice = async (d: DeviceListItem) => {
+    if (selectionPending.current || d.is_blocked || busy) return;
+    if (d.device_id === selectedDevice?.device_id && !cameraOnly) { await goBack(false); return; }
+    setOpenedSource("");
+    await handleSelectDevice(d);
+    if (cameraOnly) {
+      pendingCamera.current = d.device_id;
+      setCameraCatalog(false);
+    }
+  };
+  const openSource = async (key: string) => {
+    if (!selectedDevice || !canView || busy || selectionPending.current || selectedDevice.is_blocked || selectedDevice.status !== "online") return;
+    if (openedSource === key && isSessionActive) return;
+    selectionPending.current = true;
+    try {
+      if (coordinatorRef.current.session) await stopSession();
+      pendingDesktop.current = { device: selectedDevice.device_id, source: key };
+      setOpenedSource(key);
+      setSelectedSourceKey(key);
 
-        {/* Правая / Основная рабочая зона */}
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
+    } finally { selectionPending.current = false; }
+  };
+  const goBack = async (root: boolean) => {
+    if (selectionPending.current || busy) return;
+    selectionPending.current = true;
+    pendingCamera.current = null;
+    pendingDesktop.current = null;
+    try {
+      await stopSession();
+      setOpenedSource("");
+      if (root) {
+        setSelectedDevice(null);
+        setSearchParams({}, { replace: true });
+        setCameraCatalog(true);
+      }
+    } finally { selectionPending.current = false; }
+  };
+  const showPlayer = selectedDevice && (cameraOnly ? !cameraCatalog : !!openedSource);
+  const search = <Input.Search allowClear placeholder="Номер, название или адрес" value={query} onChange={e => setQuery(e.target.value)} />;
+  return (
+    <div className="video-browser">
+      {!cameraOnly && !isMobile && <aside hidden={!treeVisible}>
+        {search}
+        <Tree blockNode showIcon expandedKeys={selectedDevice ? [selectedDevice.device_id] : []}
+          selectedKeys={openedSource ? [openedSource] : selectedDevice ? [selectedDevice.device_id] : []}
+          onExpand={(_, info) => { if (typeof info.node.key === "number") {
+            const device = devices.find(d => d.device_id === info.node.key);
+            if (info.expanded && device) void selectDevice(device);
+            else if (!info.expanded) void goBack(true);
+          } }}
+          onSelect={(_, info) => {
+            const device = devices.find(d => d.device_id === info.node.key);
+            if (device) void selectDevice(device);
+            else if (typeof info.node.key === "string") void openSource(info.node.key);
           }}
-        >
-          {selectedDevice ? (
+          treeData={visibleDevices.map(d => ({ key: d.device_id, title: [d.device_id, terminalNames[d.device_id]].filter(Boolean).join(" · "),
+            icon: <DesktopOutlined />, disabled: busy || d.is_blocked, isLeaf: false,
+            children: d.device_id === selectedDevice?.device_id ? sources.map(src => ({key: src.key, title: src.name,
+              icon: src.key.startsWith("desktop:") ? <DesktopOutlined /> : <VideoCameraOutlined />, disabled: src.disabled, isLeaf: true})) : undefined }))} />
+      </aside>}
+      <main>
+        {cameraOnly && <div hidden={!!showPlayer}><CameraPicker devices={devices} terminalAddresses={terminalAddresses}
+          terminalNames={terminalNames} selectedDevice={selectedDevice} loading={loadingDevices} onRefresh={loadDevices}
+          onSelectDevice={d => void selectDevice(d)} /></div>}
+        {!cameraOnly && <nav aria-label="Навигация по экранам">
+          {!isMobile && <Button onClick={() => setTreeVisible(v => !v)}>{treeVisible ? "Скрыть дерево" : "Показать дерево"}</Button>}
+          <Button type="link" disabled={!selectedDevice || busy} onClick={() => void goBack(true)}>Обзор парка</Button>
+          {selectedDevice && <> / <Button type="link" disabled={!openedSource || busy} onClick={() => void goBack(false)}>Терминал {selectedDevice.device_id}</Button></>}
+          {openedSource && <Text>{sources.find(s => s.key === openedSource)?.name}</Text>}
+        </nav>}
+        {selectedDevice && (!cameraOnly || showPlayer) ? (
             <>
+              {!showPlayer && <Card size="small" loading={loadingInventory}>
+                {sources.length ? sources.map(src => <div key={src.key}><Button type="text"
+                  disabled={src.disabled || busy || !canView || selectedDevice.status !== "online"}
+                  onClick={() => void openSource(src.key)}>{src.name} {src.detail}</Button></div>) : <Empty description="Нет доступных источников" />}
+              </Card>}
               {/* 1. Контекст выбранного терминала */}
               {bannerError && (
                 <RefusalReasonCard
@@ -1205,7 +1248,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                 onAdaptiveQuality={setAdaptiveQuality} adaptationAvailable={!!(isSessionActive && coordinatedSession?.qualityWriterKey && coordinatedSession.publisherOwned !== false)}
                 onRefresh={() => void fetchDeviceInfo(selectedDevice.device_id, true)}
                 onBusy={setCameraSettingsBusy}>
-              <VideoToolbar
+              <VideoToolbar settingsOnly={!showPlayer}
                 cameraShowStats={showCameraStats} onCameraShowStats={setShowCameraStats}
                 cameraMetrics={cameraOnly && activeStream?.stream_instance_id ? <StreamQualityOverlay inline
                   stream={activeStream.stream_instance_id} codec={activeStream.descriptor?.tracks[0]?.codec}
@@ -1215,9 +1258,9 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                 inventory={inventory} source={selectedSourceKey} profile={selectedProfile}
                 codecPolicy={codecPolicy} onCodecPolicy={setCodecPolicy}
                 activeCodec={(activeStream?.actual_descriptor || activeStream?.descriptor)?.tracks[0]?.codec}
-                onSource={setSelectedSourceKey} onProfile={setSelectedProfile} loadingInventory={loadingInventory}
+                onProfile={setSelectedProfile} loadingInventory={loadingInventory}
                 onRefresh={() => fetchDeviceInfo(selectedDevice.device_id, true)}
-                onSelectTerminal={() => setIsDeviceDrawerOpen(true)}
+                onSelectTerminal={() => void goBack(true)}
                 stage={streamStage} active={isSessionActive} freshFrames={freshFrames} statusText={statusText}
                 sourceLabel={activeSourceLabel || undefined} resolution={videoResolution}
                 operator={isOperator} onStart={isOperator ? handleOperatorStart : () => void handleViewerConnect(selectedDevice.device_id)}
@@ -1238,7 +1281,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                 && (runtimeQuality.report_age_ms ?? Infinity) < 3000 && (cameraOnly
                   ? <div className="camera-operation-notice" role="status">Битрейт временно снижен для уменьшения задержки</div>
                   : <Alert type="warning" showIcon message="Качество временно снижено для уменьшения задержки" />)}
-              <VideoPlayerScreen
+              {showPlayer && <VideoPlayerScreen
                 qualityOverlay={(!cameraOnly || showCameraStats) && activeStream?.stream_instance_id ? <StreamQualityOverlay
                   stream={activeStream.stream_instance_id} profile={cameraOnly ? undefined : activeStream.descriptor?.profile_id}
                   codec={activeStream.descriptor?.tracks[0]?.codec} videoRef={videoRef} readStats={readQualityStats} quality={runtimeQuality} /> : null}
@@ -1269,20 +1312,24 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                   busyOwner: rc.busyOwner,
                 }}
               />
-              {isViewer && !cameraOnly && <Button disabled={cameraSettingsBusy || streamStage === "starting" || streamStage === "stopping"}
+              }
+              {showPlayer && isViewer && !cameraOnly && <Button disabled={cameraSettingsBusy || streamStage === "starting" || streamStage === "stopping"}
                 onClick={() => void (isSessionActive ? stopSession("viewer_stop") : handleViewerConnect(selectedDevice.device_id))}>
                 {isSessionActive ? "Остановить просмотр" : "Начать просмотр"}</Button>}
             </>
-          ) : (
-            <Card style={{ textAlign: "center", padding: "64px 24px" }}>
-              <Text type="secondary" style={{ fontSize: 15 }}>
-                {cameraOnly ? "Выберите камеру в списке" : "Выберите терминал в списке для начала видеонаблюдения"}
-              </Text>
-              <div style={{ marginTop: 16 }}><Button type="primary" icon={<UnorderedListOutlined />} onClick={() => setIsDeviceDrawerOpen(true)}>{cameraOnly ? "Камеры" : "Выбрать терминал"}</Button></div>
-            </Card>
+          ) : !cameraOnly && (
+            <>
+              {(isMobile || !treeVisible) && search}
+              <Table size="small" loading={loadingDevices} rowKey="device_id" dataSource={visibleDevices}
+                columns={[
+                  { title: "Терминал", render: (_, d) => <Button type="link" disabled={d.is_blocked} onClick={() => void selectDevice(d)}>№ {d.device_id}</Button> },
+                  { title: "Название", render: (_, d) => terminalNames[d.device_id] },
+                  { title: "Адрес", render: (_, d) => terminalAddresses[d.device_id] },
+                  { title: "Связь", render: (_, d) => d.status === "online" ? "В сети" : "Офлайн" },
+                ]} />
+            </>
           )}
-        </div>
-      </div>
+      </main>
     </div>
   );
 }

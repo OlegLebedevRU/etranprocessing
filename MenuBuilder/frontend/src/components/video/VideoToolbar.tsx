@@ -14,7 +14,6 @@ import {
 } from "@ant-design/icons";
 import type { DeviceListItem } from "../../api/devices";
 import type { CodecPolicy, DeviceInventory } from "../../api/video";
-import { getCameraName, getDisplayName } from "./SourceSelector";
 import {
   RemoteControlPanel,
   type RemoteControlPanelProps,
@@ -27,13 +26,13 @@ interface VideoToolbarProps {
   device: DeviceListItem;
   name?: string;
   address?: string;
+  settingsOnly?: boolean;
   inventory: DeviceInventory | null;
   source: string;
   profile: string;
   codecPolicy?: CodecPolicy;
   onCodecPolicy?: (value: CodecPolicy) => void;
   activeCodec?: string;
-  onSource: (value: string) => void;
   onProfile: (value: string) => void;
   loadingInventory: boolean;
   onRefresh: () => void;
@@ -153,6 +152,9 @@ export function VideoToolbar(props: VideoToolbarProps) {
       {props.address && <Typography.Text>{props.address}</Typography.Text>}
     </div>
   );
+  if (props.settingsOnly) return <Popover trigger="click" placement="bottomLeft" content={settings}>
+    <Button aria-label="Настройки видео" icon={<SettingOutlined />}>Настройки видео</Button>
+  </Popover>;
   return (
     <div
       className={`video-toolbar${props.cameraOnly ? " camera-toolbar" : ""}`}
@@ -179,30 +181,6 @@ export function VideoToolbar(props: VideoToolbarProps) {
           </Typography.Text>
         </Tooltip>
       </div>
-      {operator && !props.cameraOnly && (
-        <div className="video-toolbar-source">
-          <Select
-            aria-label="Источник видео"
-            placeholder="Экран или камера"
-            value={props.source || undefined}
-            onChange={props.onSource}
-            loading={props.loadingInventory}
-            disabled={active || stage === "starting" || stage === "stopping" || !hasSources}
-            style={{ width: "100%" }}
-            options={[
-              ...(inventory?.displays || []).map((display, index) => ({
-                label: getDisplayName(display, index),
-                value: `desktop:${display.id || display.desktop_id || String(index)}`,
-              })),
-              ...(inventory?.cameras || []).map((camera, index) => ({
-                label: getCameraName(camera, index),
-                value: `usb-camera:${camera.id || camera.camera_id || String(index)}`,
-                disabled: camera.available === false,
-              })),
-            ]}
-          />
-        </div>
-      )}
       <div className="video-toolbar-actions">
         {(operator || props.cameraOnly) && (
           <Tooltip

@@ -40,7 +40,7 @@ const { Text } = Typography;
 
 const NAV_ITEMS = [
   { key: "monitoring", icon: <DashboardOutlined />, label: "Мониторинг" },
-  { key: "video", icon: <VideoCameraOutlined />, label: "Экран терминала" },
+  { key: "video", icon: <DesktopOutlined />, label: "Экран терминала" },
   { key: "console", icon: <CodeOutlined />, label: "Консоль" },
   { key: "files", icon: <FolderOutlined />, label: "Файлы" },
   { key: "menu", icon: <AppstoreOutlined />, label: "Управление меню" },
@@ -52,7 +52,7 @@ const NAV_ITEMS = [
 
 const L4DESK_NAV_ITEMS = [
   { key: "terminals", icon: <DesktopOutlined />, label: "Устройства" },
-  { key: "video", icon: <VideoCameraOutlined />, label: "Экран терминала" },
+  { key: "video", icon: <DesktopOutlined />, label: "Экран терминала" },
   { key: "console", icon: <CodeOutlined />, label: "Консоль" },
   { key: "files", icon: <FolderOutlined />, label: "Файлы" },
   { key: "settings", icon: <SettingOutlined />, label: "Настройки" },
@@ -105,7 +105,7 @@ function AppLayoutBody() {
       },
       {
         key: "video",
-        icon: <VideoCameraOutlined />,
+        icon: <DesktopOutlined />,
         label: "Экран терминала",
       },
       {
@@ -130,7 +130,7 @@ function AppLayoutBody() {
     if (hasPermission(currentUser, PERMISSION_MONITORING_VIEW)) {
       navItems.push({ key: "monitoring", icon: <DashboardOutlined />, label: "Мониторинг" });
     }
-    navItems.push({ key: "video", icon: <VideoCameraOutlined />, label: "Экран терминала" });
+    navItems.push({ key: "video", icon: <DesktopOutlined />, label: "Экран терминала" });
     if (hasAnyReportPermission(currentUser)) {
       navItems.push({ key: "reports", icon: <FileTextOutlined />, label: "Отчёты" });
     }

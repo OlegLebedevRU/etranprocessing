@@ -76,7 +76,7 @@ test("desktop transport rejection shows configuration cause and releases the pen
   });
   // Close the settings popover before starting.
   await page.getByRole("button", { name: "Настройки видео", exact: true }).click();
-  await page.getByRole("button", { name: "Запустить трансляцию", exact: true }).click();
+  await page.getByRole("button", { name: /Основной/ }).click();
   await expect(page.getByText("На сервере не настроены порты видеотранспорта. Обратитесь к администратору.", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("Unsupported source format", { exact: false })).toHaveCount(0);
   await expect.poll(() => actions.filter(action => action.startsWith("DELETE control/lease/")).length).toBe(1);

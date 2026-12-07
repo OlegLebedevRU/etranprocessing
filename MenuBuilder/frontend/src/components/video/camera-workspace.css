@@ -45,3 +45,9 @@
   .camera-toolbar .camera-picker-label, .camera-toolbar .camera-play-label { display: none; }
   .camera-toolbar .video-stream-status [role="status"] { display: none; }
 }
+.camera-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 8px; }
+.camera-picker-grid .camera-picker-item { border-color: var(--ant-color-border-secondary, #eee); }
+.video-browser { display: flex; align-items: flex-start; gap: 12px; }
+.video-browser aside { width: min(30%, 310px); max-height: 78dvh; overflow: auto; }
+.video-browser main { flex: 1; min-width: 0; }
+.video-browser nav { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }

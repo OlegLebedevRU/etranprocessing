@@ -33,7 +33,6 @@ import {
   ReloadOutlined,
   SafetyCertificateOutlined,
   SyncOutlined,
-  VideoCameraOutlined,
 } from "@ant-design/icons";
 import { useNavigate } from "react-router";
 import {
@@ -210,7 +209,7 @@ export default function L4DeskTerminalsPage() {
     const disabled = !r.is_active || !!r.user_disabled || !!r.iot_blocked || r.subscription?.allowed !== true;
     return <Space size={4} wrap>
       <Tooltip title="Консоль"><Button disabled={disabled} aria-label={`Консоль ${r.device_id}`} icon={<CodeOutlined />} onClick={() => navigate(`/console?device_id=${r.device_id}`)} /></Tooltip>
-      <Tooltip title="Экран терминала"><Button disabled={disabled} aria-label={`Экран терминала ${r.device_id}`} icon={<VideoCameraOutlined />} onClick={() => navigate(`/video?device_id=${r.device_id}`)} /></Tooltip>
+      <Tooltip title="Экран терминала"><Button disabled={disabled} aria-label={`Экран терминала ${r.device_id}`} icon={<DesktopOutlined />} onClick={() => navigate(`/video?device_id=${r.device_id}`)} /></Tooltip>
       <Tooltip title="Файловый менеджер"><Button disabled={disabled} aria-label={`Файловый менеджер ${r.device_id}`} icon={<FolderOutlined />} onClick={() => navigate(`/files?device_id=${r.device_id}`)} /></Tooltip>
       <Tooltip title="Сводка"><Button aria-label={`Сводка ${r.device_id}`} icon={<InfoCircleOutlined />} onClick={() => setSummary(r)} /></Tooltip>
       <Dropdown trigger={["click"]} menu={{ items: [

@@ -32,12 +32,15 @@ export function CameraIrcutDiagnostic({ device, org, snapshot, disabled, onBusy 
   const inFlight = useRef(false);
   const lifecycle = useRef<AbortController | null>(null);
   const confirmation = useRef<{ destroy: () => void } | null>(null);
+  const lastSnapshot = useRef(snapshot?.ircut);
   useEffect(() => {
     const controller = new AbortController(); lifecycle.current = controller;
     return () => { controller.abort(); confirmation.current?.destroy(); };
   }, []);
   useEffect(() => { onBusy(working || !!pending); }, [working, pending, onBusy]);
   useEffect(() => {
+    if (snapshot?.ircut === lastSnapshot.current) return;
+    lastSnapshot.current = snapshot?.ircut;
     if (!working && !pending && snapshot?.ircut) setReport(snapshot.ircut);
   }, [snapshot?.ircut, working, pending]);
   const mac = pending?.camera_mac || report?.camera_mac || snapshot?.media_observations?.find(o => o.physical_camera_mac)?.physical_camera_mac;

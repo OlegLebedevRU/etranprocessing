@@ -26,7 +26,7 @@ async function portal(page: Page) {
     if (path.includes("/internal/v1/devices")) data = { items: [{ device_id: 773, sn: "fixture-773",
       connection: { last_checked_result: true }, device_tags: [{ tag: "sys", value: "windows" }] }], pages: 1, total: 1, stats: {} };
     if (path === "/api/settings/terminals") data = { items: [{ id: 1, device_id: 773, sn: "fixture-773", is_active: true }], total_count: 1 };
-    if (path.endsWith("/inventory")) data = { displays: [{ id: "display:fixture", name: "Fixture display", width: 1920, height: 1080, is_primary: true, policy: "input" }], cameras: [] };
+    if (path.endsWith("/inventory")) data = { displays: [{ id: "display:fixture", name: "Fixture display", width: 1920, height: 1080, is_primary: true, policy: "input" }, { id: "display:second", name: "Second display", policy: "view" }], cameras: [] };
     if (path.endsWith("/control/status")) data = { agent: { online: true }, lease: { active: false } };
     if (path.endsWith("/control/lease") && request.method() === "POST") {
       await new Promise<void>(resolve => { completeLease = resolve; });
@@ -39,14 +39,15 @@ async function portal(page: Page) {
     await route.fulfill({ json: data });
   });
   await page.goto("/video?device_id=773");
-  await expect(page.getByRole("button", { name: "Запустить трансляцию", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /Fixture display/ })).toBeEnabled();
+  expect(posts).toHaveLength(0);
   return { posts, lease: () => completeLease?.(), start: () => completeStart?.(), signaling: () => signaling };
 }
 
 for (const [leaseDelay, startDelay] of [[0, 35000], [9000, 115000]]) {
   test(`desktop START succeeds after lease ${leaseDelay}ms and HTTP ${startDelay}ms`, async ({ page }) => {
     const state = await portal(page);
-    await page.getByRole("button", { name: "Запустить трансляцию", exact: true }).click();
+    await page.getByRole("button", { name: /Fixture display/ }).click();
     await expect.poll(() => state.posts.filter(p => p.path.endsWith("/control/lease")).length).toBe(1);
     await page.clock.fastForward(leaseDelay);
     state.lease();
@@ -61,7 +62,7 @@ for (const [leaseDelay, startDelay] of [[0, 35000], [9000, 115000]]) {
 
 test("cancelled desktop START cannot attach its late response", async ({ page }) => {
   const state = await portal(page);
-  await page.getByRole("button", { name: "Запустить трансляцию", exact: true }).click();
+  await page.getByRole("button", { name: /Fixture display/ }).click();
   await expect.poll(() => state.posts.length).toBeGreaterThan(0);
   state.lease();
   await expect.poll(() => state.posts.filter(p => p.path.endsWith("/stream/start")).length).toBe(1);
@@ -71,4 +72,20 @@ test("cancelled desktop START cannot attach its late response", async ({ page })
   await expect.poll(() => state.posts.filter(p => p.path.endsWith("/stream/stop")).length).toBeGreaterThan(0);
   expect(state.signaling()).toBe(0);
   expect(state.posts.filter(p => p.path.endsWith("/stream/start"))).toHaveLength(1);
+});
+
+test("selecting a secondary display starts it once and hiding the tree preserves playback", async ({ page }) => {
+  const state = await portal(page);
+  await page.getByRole("button", { name: /Second display/ }).click();
+  await expect.poll(() => state.posts.filter(p => p.path.endsWith("/control/lease")).length).toBe(1);
+  state.lease();
+  await expect.poll(() => state.posts.find(p => p.path.endsWith("/stream/start"))?.body.source_id).toBe("display:second");
+  state.start();
+  await expect.poll(state.signaling).toBe(1);
+  await page.getByRole("button", { name: "Скрыть дерево" }).click();
+  await expect(page.getByRole("tree")).toBeHidden();
+  await page.getByRole("button", { name: "Показать дерево" }).click();
+  await expect(page.getByRole("tree")).toBeVisible();
+  expect(state.posts.filter(p => p.path.endsWith("/stream/start"))).toHaveLength(1);
+  expect(state.posts.filter(p => p.path.endsWith("/stream/stop"))).toHaveLength(0);
 });

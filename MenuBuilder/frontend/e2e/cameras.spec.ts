@@ -14,8 +14,15 @@ async function powerOff(page: Page) {
 }
 async function cameraPortal(page: Page, options: { ircut?: boolean; startGate?: () => Promise<void>; onWatch?: (invalidate: () => void) => void; stateRead?: () => number; playing?: boolean; inventoryUnavailable?: boolean; inventoryGate?: () => Promise<void>; viewer?: boolean; busy?: boolean; offline?: boolean; stale?: boolean; lost?: boolean; unauthorized?: boolean; native?: boolean; nativeAuto?: boolean; revisionAfterPoll?: boolean; rejectStart?: boolean; credentialReady?: boolean; credentialLost?: boolean; credentialUnauthorized?: boolean; searchWaiting?: boolean; enrollmentWaiting?: boolean; runtimeDisabled?: boolean } = {}) {
   const posts: { path: string; body: any }[] = [];
+  await page.routeWebSocket("**/api/v1/video/portal/ws", socket => socket.onMessage(raw => {
+    const { id, op, channel } = JSON.parse(String(raw));
+    if (op !== "open") return;
+    socket.send(JSON.stringify({ id, op }));
+    if (channel === "watch") options.onWatch?.(() => socket.send(JSON.stringify({
+      id, op: "data", data: JSON.stringify({ type: "invalidate" }),
+    })));
+  }));
   if (options.playing) {
-    await page.routeWebSocket("**/watch/ws", socket => options.onWatch?.(() => socket.send(JSON.stringify({ type: "invalidate" }))));
     await page.routeWebSocket("**/fixture-janus", socket => socket.onMessage(raw => {
       const message = JSON.parse(String(raw));
       socket.send(JSON.stringify({ janus: "success", transaction: message.transaction,
@@ -46,7 +53,7 @@ async function cameraPortal(page: Page, options: { ircut?: boolean; startGate?: 
   let credentialState: "active" | "cleared" | null = null;
   let searchOperation = "";
   let cancelled = false;
-  const snapshot = () => ({ ircut, snapshot_id: "fixture-snapshot", operation_id: operation, received_at: new Date(Date.now() - (options.stale ? 400000 : 0)).toISOString(), observed_at:
+  const snapshot = () => ({ ircut, media_observations: options.native ? [{ source_id: "cam:ip000001", actual_track: { codec: "h265" } }] : [], snapshot_id: "fixture-snapshot", operation_id: operation, received_at: new Date(Date.now() - (options.stale ? 400000 : 0)).toISOString(), observed_at:
     new Date(Date.now() - (options.stale ? 400000 : 0)).toISOString(), cameras: [{
       camera_id: "cam:ip000001", status: "ready", revision: (options.revisionAfterPoll && reads > 1 ? "b" : "a").repeat(64), config,
       ...(options.native ? { camera_contract_revision: "siplite-camera/1.0.0" } : {}),
@@ -176,9 +183,11 @@ test("returning to native sends empty size and zero FPS unchanged", async ({ pag
 });
 
 test("new camera revision preserves the draft and blocks stale apply", async ({ page }) => {
+  await page.clock.install();
   const posts = await cameraPortal(page, { native: true, revisionAfterPoll: true });
   await openQuality(page);
   await page.getByRole("spinbutton", { name: "Частота кадров, FPS" }).fill("20");
+  await page.clock.fastForward(31000);
   await expect(page.getByText(/Ваши правки сохранены/)).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole("spinbutton", { name: "Частота кадров, FPS" })).toHaveValue("20");
   await expect(page.getByRole("button", { name: "Применить", exact: true })).toBeDisabled();
@@ -253,12 +262,12 @@ test("lost credential response blocks viewing after reload without repeating POS
   expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).not.toContain("private-fixture");
 });
 
-test("camera list uses explicit tags, includes offline, and never starts on selection", async ({ page }) => {
+test("camera list uses explicit tags, includes offline, and never starts an offline camera", async ({ page }) => {
   const posts = await cameraPortal(page, { offline: true });
   await page.getByRole("button", { name: "Выбрать камеру", exact: true }).click();
   await expect(page.getByText("Первый этаж").first()).toBeVisible();
   await expect(page.getByRole("listitem").filter({ hasText: "Вход" })).toContainText("Офлайн");
-  await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await page.getByRole("listitem").filter({ hasText: "Вход" }).getByRole("button").click();
   await expect(page.getByText("4623", { exact: true })).toHaveCount(0);
   expect(posts).toEqual([]);
   await expect(page.getByRole("button", { name: "Начать просмотр", exact: true })).toBeDisabled();
@@ -364,7 +373,6 @@ test("camera preparation still expires at its original thirty-second deadline", 
   await page.clock.install();
   // Keep the local watch open: disconnected-watch polling otherwise replaces
   // the transient timeout text with its empty-stream fixture after retirement.
-  await page.routeWebSocket("**/watch/ws", () => {});
   const posts = await cameraPortal(page, { native: true, enrollmentWaiting: true });
   // install() alone continues wall time during locator/HTTP waits. Freeze before
   // START so the interval below is measured from this attempt, not test setup.
@@ -374,6 +382,11 @@ test("camera preparation still expires at its original thirty-second deadline", 
   await page.clock.runFor(29000);
   await expect(page.getByRole("button", { name: "Отменить запуск", exact: true })).toBeVisible();
   await page.clock.runFor(1001);
+  // Allow the outstanding enrollment response and its next wakeup to settle.
+  await expect.poll(async () => {
+    await page.clock.fastForward(1500);
+    return page.getByRole("toolbar").getByRole("status").innerText();
+  }).toBe("Ошибка");
   await expect(page.getByRole("toolbar").getByRole("status")).toHaveText("Ошибка");
   await expect(page.getByRole("button", { name: "Начать просмотр", exact: true })).toBeEnabled();
   const pollsAtDeadline = posts.filter(p => p.path.endsWith("/admission/enrollment")).length;
@@ -467,7 +480,7 @@ for (const loseFrames of [false, true]) {
     await expect(page.getByRole("toolbar").getByRole("status")).toHaveText("В эфире");
     await openQuality(page);
     await expect(page.getByRole("spinbutton", { name: "Частота кадров, FPS", exact: true })).toBeDisabled();
-    expect(posts.filter(p => p.path.endsWith("/commands"))).toEqual([]);
+    expect(posts.filter(p => p.path.endsWith("/commands")).map(p => p.body.action)).toEqual(["refresh"]);
     if (loseFrames) {
       await page.clock.runFor(5001);
       await expect(page.getByRole("toolbar").getByRole("status")).not.toHaveText("В эфире");
@@ -577,4 +590,14 @@ test("IR-cut requires confirmation and exposes configured diagnostic only, not s
   expect(diagnostic[1].body).toMatchObject({ allow_disruptive: true, boot_id: "11111111-1111-4111-8111-111111111111", expected_revision: "c".repeat(64) });
   expect(diagnostic[2].body.session_id).toBe(diagnostic[1].body.session_id);
   expect(diagnostic.some(p => p.body.pairs || p.body.action === "apply")).toBe(false);
+});
+test("camera catalog starts the selected camera from either view", async ({ page }) => {
+  const posts = await cameraPortal(page, { native: true });
+  await page.goto("/cameras");
+  const camera = page.getByRole("listitem").filter({ hasText: "Вход" }).getByRole("button");
+  await expect(camera).toBeVisible();
+  await page.getByText("Список", { exact: true }).click();
+  expect(posts).toEqual([]);
+  await camera.click();
+  await expect.poll(() => posts.filter(p => p.path.endsWith("/admission/prepare")).length).toBe(1);
 });
