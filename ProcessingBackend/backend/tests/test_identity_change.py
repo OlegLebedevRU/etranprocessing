@@ -48,6 +48,7 @@ def context():
         requested_by="fixture-admin",
     )
     db = AsyncMock()
+    db.get.return_value = SimpleNamespace(site_mode="classic")
     db.add = MagicMock()
     db.scalar.return_value = None
     result = MagicMock()

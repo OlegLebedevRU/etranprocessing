@@ -14,6 +14,7 @@ from cryptography.x509.oid import NameOID
 from app.models import Terminal
 from app.schemas.devices_legacy import LegacyPfxResponse
 from app.services.ca import sign_csr
+from app.services.certificate_email import verify_issued_email
 from app.utils.pfx import create_pfx_bundle
 
 logger = logging.getLogger(__name__)
@@ -21,14 +22,13 @@ logger = logging.getLogger(__name__)
 # Standard DN fields matching etranprocessing convention
 DN_STATE = "msk"
 DN_COUNTRY = "ru"
-DN_EMAIL = "1.terminal@forpay.ru"
 
 
-def generate_key_and_csr(terminal: Terminal) -> tuple[str, str]:
+def generate_key_and_csr(terminal: Terminal, email: str) -> tuple[str, str]:
     """Generate RSA 2048 private key and PKCS#10 CSR with standard terminal Subject DN.
 
     Subject format:
-      CN={sn}, O={org_id}, OU={device_id}, S=msk, C=ru, L={terminal_id}, E=1.terminal@forpay.ru
+      CN={sn}, O={org_id}, OU={device_id}, S=msk, C=ru, L={terminal_id}, E={email}
 
     Returns:
         tuple of (private_key_pem, csr_pem)
@@ -49,7 +49,7 @@ def generate_key_and_csr(terminal: Terminal) -> tuple[str, str]:
             x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, DN_STATE),
             x509.NameAttribute(NameOID.COUNTRY_NAME, DN_COUNTRY),
             x509.NameAttribute(NameOID.LOCALITY_NAME, str(terminal.id)),
-            x509.NameAttribute(NameOID.EMAIL_ADDRESS, DN_EMAIL),
+            x509.NameAttribute(NameOID.EMAIL_ADDRESS, email),
         ]
     )
 
@@ -72,6 +72,7 @@ def generate_key_and_csr(terminal: Terminal) -> tuple[str, str]:
 
 async def issue_companion_pfx_certificate(
     terminal: Terminal,
+    email: str,
     exp_days: int = 365,
     sign: str = "temporary",
 ) -> LegacyPfxResponse:
@@ -97,7 +98,7 @@ async def issue_companion_pfx_certificate(
         exp_days,
     )
 
-    private_key_pem, csr_pem = generate_key_and_csr(terminal)
+    private_key_pem, csr_pem = generate_key_and_csr(terminal, email)
 
     ca_resp = await sign_csr(
         csr_pem=csr_pem,
@@ -106,6 +107,7 @@ async def issue_companion_pfx_certificate(
         exp_days=exp_days,
     )
 
+    verify_issued_email(ca_resp.cert_pem, email)
     password = f"pfx-{terminal.device_id}-{secrets.randbelow(9000) + 1000}"
 
     pfx_bytes = create_pfx_bundle(

@@ -53,6 +53,12 @@ from app.services.cert_billing import (
     mask_pin,
 )
 from app.services.cert_discovery import record_terminal_discovery
+from app.services.certificate_email import (
+    L4DESK_EMAIL,
+    certificate_email,
+    has_l4desk_email,
+    verify_issued_email,
+)
 from app.services.certificate_permission import validate_pin_permission
 from app.services.csr_signature import valid_terminal_csr_signature
 from app.services.leo4proxy_policy import subscription_allowance
@@ -74,7 +80,6 @@ ENCODING = "windows-1251"
 # DN fields (legacy format)
 DN_STATE = "msk"
 DN_COUNTRY = "ru"
-DN_EMAIL = "1.terminal@forpay.ru"
 
 # PKCS#7 OIDs
 OID_DATA = "1.2.840.113549.1.7.1"
@@ -595,13 +600,14 @@ async def _handle_check(
 
     change = None if renewal_identity else await pending_change(db, terminal)
     certificate_org_id = change.target_org_id if change else terminal.org_id
+    email = await certificate_email(db, certificate_org_id, terminal.id)
     dn = (
         f"CN={terminal.sn}"
         f",O={certificate_org_id}"
         f",OU={terminal.device_id}"
         f",S={DN_STATE},C={DN_COUNTRY}"
         f",L={terminal.id}"
-        f",E={DN_EMAIL}"
+        f",E={email}"
     )
 
     v = params.get("v", "")
@@ -742,6 +748,10 @@ async def _handle_setup(
                     "Несоответствие данных CSR новой идентичности", code=4
                 )
 
+    email = await certificate_email(db, certificate_org_id, terminal.id)
+    if email == L4DESK_EMAIL and not has_l4desk_email(csr.subject):
+        return error_response("CSR email mismatch", code=4)
+
     # 2. Check CSR mismatch against terminal identity
     # Check OU (device_id) if present
     ou_attrs = csr.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
@@ -812,6 +822,7 @@ async def _handle_setup(
     if renewal_identity and cert_pin.expires_at <= datetime.now(UTC):
         raise HTTPException(410, "renewal_pin_expired")
 
+    verify_issued_email(ca_result.cert_pem, email)
     not_valid_after = _parse_ca_datetime(ca_result.not_valid_after)
 
     if change:

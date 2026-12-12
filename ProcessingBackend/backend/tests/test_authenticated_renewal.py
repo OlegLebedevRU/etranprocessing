@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.database import get_db
 from app.main import app
-from app.models import CertificatePin, Terminal
+from app.models import CertificatePin, Org, Terminal
 from app.routers import certificates as module
 from tests.test_certificate_pin_contract import _generate_csr, _mock_sign_csr
 
@@ -103,6 +103,7 @@ def renewal(monkeypatch):
         expires_at=datetime.now(UTC) + timedelta(hours=24),
     )
     db = MagicMock()
+    db.get = AsyncMock(return_value=Org(site_mode="classic"))
     db.execute = AsyncMock()
     db.commit = AsyncMock()
     result = MagicMock()
@@ -154,10 +155,15 @@ async def test_renewal_identity_matrix(renewal, failure):
 
 
 @pytest.mark.anyio
-async def test_same_csr_recovery_survives_cache_reset(renewal):
+@pytest.mark.parametrize(
+    ("mode", "email"),
+    [("classic", "1.terminal@forpay.ru"), ("l4desk", "terminal@leo4.ru")],
+)
+async def test_same_csr_recovery_survives_cache_reset(renewal, mode, email):
     terminal, pin, db, signer, _ = renewal
+    db.get.return_value = Org(site_mode=mode)
     headers = identity_headers()
-    csr = _generate_csr(cn=SN, device_id=773, org_id=1)
+    csr = _generate_csr(cn=SN, device_id=773, org_id=1, emails=(email,))
     body = {"function": "setup", "pin": "123456", "csr": csr}
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"

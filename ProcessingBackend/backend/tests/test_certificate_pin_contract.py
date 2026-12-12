@@ -14,6 +14,9 @@ from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.serialization.pkcs7 import (
+    load_der_pkcs7_certificates,
+)
 from cryptography.x509.oid import NameOID
 from httpx import ASGITransport, AsyncClient
 
@@ -24,6 +27,7 @@ from app.models import (
     CertificatePin,
     L4DeskAuditEvent,
     L4DeskTerminal,
+    Org,
     Terminal,
     TerminalCertHistory,
 )
@@ -56,6 +60,7 @@ def _generate_csr(
     corrupt_signature: bool = False,
     key_size: int = 2048,
     legacy_sha1: bool = False,
+    emails=("1.terminal@forpay.ru",),
 ) -> str:
     key = rsa.generate_private_key(65537, key_size, default_backend())
     subject = x509.Name(
@@ -66,7 +71,7 @@ def _generate_csr(
             x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, "msk"),
             x509.NameAttribute(NameOID.COUNTRY_NAME, "ru"),
             x509.NameAttribute(NameOID.LOCALITY_NAME, "42"),
-            x509.NameAttribute(NameOID.EMAIL_ADDRESS, "1.terminal@forpay.ru"),
+            *(x509.NameAttribute(NameOID.EMAIL_ADDRESS, email) for email in emails),
         ]
     )
     builder = x509.CertificateSigningRequestBuilder().subject_name(subject)
@@ -155,8 +160,13 @@ class MockDatabase:
         self.cert_history: list[TerminalCertHistory] = []
         self._next_pin_id = 1
         self._next_audit_id = 1
+        self.site_mode = "classic"
         self.commit_count = 0
         self.flush_count = 0
+
+    async def get(self, model, key):
+        assert model is Org
+        return Org(site_mode=self.site_mode)
 
     def add(self, obj: Any):
         if isinstance(obj, CertificatePin):
@@ -580,8 +590,13 @@ async def test_lookup_pin_by_operation_id(test_env):
         ("26", "Microsoft Software Key Storage Provider"),
     ],
 )
-async def test_terminal_facing_check_flow(test_env, version, provider):
+@pytest.mark.parametrize(
+    ("mode", "email"),
+    [("classic", "1.terminal@forpay.ru"), ("l4desk", "terminal@leo4.ru")],
+)
+async def test_terminal_facing_check_flow(test_env, version, provider, mode, email):
     db, _terminal = test_env
+    db.site_mode = mode
     pin_row = CertificatePin(
         id=1,
         pin="773773",
@@ -609,12 +624,19 @@ async def test_terminal_facing_check_flow(test_env, version, provider):
         assert certdata.findtext("catype") == "SubCA"
         assert certdata.findtext("prov") == provider
         assert certdata.findtext("pin") == "773773"
-        assert "CN=a2b0004625c18468d030726" in (certdata.findtext("dn") or "")
+        assert (
+            certdata.findtext("dn")
+            == f"CN=a2b0004625c18468d030726,O=1,OU=4625,S=msk,C=ru,L=101,E={email}"
+        )
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("legacy_sha1", [False, True])
-async def test_terminal_facing_setup_success(test_env, legacy_sha1):
+@pytest.mark.parametrize(
+    ("mode", "email"),
+    [("classic", "1.terminal@forpay.ru"), ("l4desk", "terminal@leo4.ru")],
+)
+async def test_terminal_facing_setup_success(test_env, legacy_sha1, mode, email):
     db, terminal = test_env
     pin_row = CertificatePin(
         id=1,
@@ -626,7 +648,9 @@ async def test_terminal_facing_setup_success(test_env, legacy_sha1):
     )
     db.pins.append(pin_row)
 
+    db.site_mode = mode
     csr_pem = _generate_csr(
+        emails=(email,),
         cn="a2b0004625c18468d030726",
         device_id=4625,
         org_id=1,
@@ -652,7 +676,15 @@ async def test_terminal_facing_setup_success(test_env, legacy_sha1):
             assert certdata is not None
             # Validate Base64 PKCS#7 payload
             p7_bytes = base64.b64decode(certdata)
-            assert len(p7_bytes) > 100
+            (leaf,) = [
+                c
+                for c in load_der_pkcs7_certificates(p7_bytes)
+                if c.issuer != c.subject
+            ]
+            assert [
+                v.value
+                for v in leaf.subject.get_attributes_for_oid(NameOID.EMAIL_ADDRESS)
+            ] == [email]
 
             # Verify terminal state updated
             assert terminal.cert_serial is not None
@@ -939,3 +971,48 @@ async def test_setup_admin_override_is_authenticated_and_bypasses_classic_paymen
         assert replayed.json()["pin"] == issued.json()["pin"]
         assert len(db.pins) == 1
         assert db.audit_events[0].details["admin_override"] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "emails",
+    [(), ("1.terminal@forpay.ru",), ("terminal@leo4.ru", "1.terminal@forpay.ru")],
+)
+async def test_l4desk_rejects_invalid_email_before_signing(test_env, emails):
+    db, terminal = test_env
+    db.site_mode = "l4desk"
+    pin = CertificatePin(
+        id=1,
+        pin="773773",
+        terminal_id=terminal.id,
+        org_id=terminal.org_id,
+        status="pending",
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    db.pins.append(pin)
+    with patch("app.routers.certificates.sign_csr", new_callable=AsyncMock) as signer:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/api/certificates/?function=setup&pin=773773",
+                content=_generate_csr(emails=emails),
+            )
+    assert ET.fromstring(response.text).findtext("code") == "4"
+    signer.assert_not_awaited()
+    assert pin.status == "pending"
+    assert terminal.cert_serial is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", [None, "both"])
+@pytest.mark.parametrize("linked", [False, True])
+async def test_historical_certificate_profile(mode, linked):
+    from app.services.certificate_email import certificate_email
+
+    db = AsyncMock()
+    db.get.return_value = Org(site_mode=mode) if mode else None
+    db.scalar.return_value = 101 if linked else None
+    assert await certificate_email(db, 1, 101) == (
+        "terminal@leo4.ru" if linked else "1.terminal@forpay.ru"
+    )

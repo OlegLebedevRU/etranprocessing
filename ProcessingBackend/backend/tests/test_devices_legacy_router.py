@@ -15,7 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from app.database import get_db
 from app.dependencies import get_current_terminal
 from app.main import app
-from app.models import Terminal
+from app.models import Org, Terminal
 from app.services.ca import CAResponse
 from app.services.companion_cert import generate_key_and_csr
 from app.utils.pfx import load_pfx_bundle
@@ -78,7 +78,7 @@ def test_generate_key_and_csr():
         is_active=True,
     )
 
-    private_key_pem, csr_pem = generate_key_and_csr(terminal)
+    private_key_pem, csr_pem = generate_key_and_csr(terminal, "1.terminal@forpay.ru")
 
     assert "BEGIN PRIVATE KEY" in private_key_pem
     assert "BEGIN CERTIFICATE REQUEST" in csr_pem
@@ -109,7 +109,11 @@ def test_generate_key_and_csr():
 
 
 @pytest.mark.anyio
-async def test_map_legacy_crt_success():
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("classic", "1.terminal@forpay.ru"), ("l4desk", "terminal@leo4.ru")],
+)
+async def test_map_legacy_crt_success(mode, expected):
     terminal = Terminal(
         id=10,
         device_id=5001,
@@ -121,6 +125,7 @@ async def test_map_legacy_crt_success():
     )
 
     mock_db = AsyncMock()
+    mock_db.get.return_value = Org(site_mode=mode)
     app.dependency_overrides[get_current_terminal] = lambda: terminal
     app.dependency_overrides[get_db] = lambda: mock_db
 
@@ -145,6 +150,10 @@ async def test_map_legacy_crt_success():
             key, cert, cas = load_pfx_bundle(pfx_bytes, password=data["pfx_password"])
             assert key is not None
             assert cert is not None
+            assert [
+                v.value
+                for v in cert.subject.get_attributes_for_oid(NameOID.EMAIL_ADDRESS)
+            ] == [expected]
             assert len(cas) == 1
 
             # Ensure sign_csr was called with X-CN / cn and remaining exp_days
@@ -171,6 +180,7 @@ async def test_map_legacy_crt_v1_alias():
     )
 
     mock_db = AsyncMock()
+    mock_db.get.return_value = Org(site_mode="classic")
     app.dependency_overrides[get_current_terminal] = lambda: terminal
     app.dependency_overrides[get_db] = lambda: mock_db
 

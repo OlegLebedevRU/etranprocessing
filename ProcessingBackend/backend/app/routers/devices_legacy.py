@@ -3,10 +3,13 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database import get_db
 from app.dependencies import get_current_terminal
 from app.models import Terminal
 from app.schemas.devices_legacy import LegacyPfxResponse
+from app.services.certificate_email import certificate_email
 from app.services.companion_cert import issue_companion_pfx_certificate
 
 router = APIRouter()
@@ -29,6 +32,7 @@ router = APIRouter()
 )
 async def map_legacy_crt(
     terminal: Terminal = Depends(get_current_terminal),
+    db: AsyncSession = Depends(get_db),
 ) -> LegacyPfxResponse:
     """Issue companion PFX certificate for the authenticated terminal."""
     exp_days = 365
@@ -43,6 +47,7 @@ async def map_legacy_crt(
 
     return await issue_companion_pfx_certificate(
         terminal=terminal,
+        email=await certificate_email(db, terminal.org_id, terminal.id),
         exp_days=exp_days,
         sign="temporary",
     )
