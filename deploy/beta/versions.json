@@ -5,11 +5,11 @@
     "sha256": "9447199cdb435f25880548343c128a4b6650e8891ee598905d8d29d39a8e359b"
   },
   "python": {
-    "version": "3.14.10"
+    "version": "3.14.11"
   },
   "uv": {
-    "version": "0.13.7",
-    "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-gnu.tar.gz",
-    "sha256": "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83"
+    "version": "0.14.0",
+    "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
   }
 }
