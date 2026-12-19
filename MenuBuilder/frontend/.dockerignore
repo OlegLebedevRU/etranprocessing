@@ -4,6 +4,7 @@
 !index.html
 !tsconfig.json
 !vite.config.ts
+!vitest.config.ts
 !src/
 !src/**
 !public/

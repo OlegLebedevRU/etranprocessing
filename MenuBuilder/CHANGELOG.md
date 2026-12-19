@@ -1,5 +1,11 @@
 # Changelog — MenuBuilder
 
+## 2026-12-20 — Обновление окружения
+
+- Backend и l4mcp перешли на Python 3.14.11 и обновлённые зависимости.
+- Обновлены React, Ant Design, TypeScript, Vite, Vitest и Playwright.
+- Браузерные проверки учитывают уведомления WebSocket, выбор устройства в дереве и повторную выдачу PIN.
+
 ## Unreleased — terminal identity change and device events
 
 ### Added

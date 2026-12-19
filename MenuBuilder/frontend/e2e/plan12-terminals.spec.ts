@@ -109,9 +109,10 @@ test("Terminal screen accepts only sys=windows and never starts a stream on sele
   });
   await page.setViewportSize({width:1440,height:900});
   await page.goto("/video?device_id=4623");
-  await expect(page.getByRole("button", {name:/Терминал №773,/})).toBeVisible();
-  for(const id of [4623,4624,4625]) await expect(page.getByRole("button", {name:new RegExp(`Терминал №${id},`)})).toHaveCount(0);
-  await page.getByRole("button", {name:/Терминал №773,/}).click();
+  await expect(page.getByRole("treeitem")).toHaveCount(1);
+  await expect(page.getByRole("treeitem", {name:/\b773\b/})).toBeVisible();
+  for(const id of [4623,4624,4625]) await expect(page.getByRole("button", {name:`№ ${id}`, exact:true})).toHaveCount(0);
+  await page.getByRole("button", {name:"№ 773", exact:true}).click();
   await expect(page).toHaveURL(/device_id=773/);
   expect(posts).toEqual([]);
 });

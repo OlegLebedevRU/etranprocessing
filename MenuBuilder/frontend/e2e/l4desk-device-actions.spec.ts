@@ -81,7 +81,7 @@ test("silent polling preserves rows and an unfinished edit", async ({ page }) =>
   const address = page.getByLabel("Адрес установки");
   await address.fill("Несохранённое изменение");
   state.pausePolling();
-  await page.clock.fastForward(33000);
+  await page.clock.fastForward(93000);
   await expect.poll(() => state.calls.filter(c => c.path === "/api/settings/terminals").length).toBe(2);
   await expect(page.locator(".ant-table-wrapper .ant-spin-spinning")).toHaveCount(0);
   await expect(summary).toHaveAttribute("data-original-row", "yes");
@@ -133,7 +133,8 @@ test("manual PIN retry preserves operation after an ambiguous response", async (
   await expect(page.getByText("Результат выдачи PIN пока не подтверждён",{exact:true})).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await page.getByRole("button",{name:"Повторить запрос PIN",exact:true}).click();
-  await page.getByRole("dialog").last().getByRole("button",{name:"Повторить запрос PIN",exact:true}).click();
+  await page.getByRole("dialog", { name: "Повторить запрос PIN?", exact: true })
+    .getByRole("button",{name:"Повторить запрос PIN",exact:true}).click();
   await expect(page.getByText("012345",{exact:true})).toBeVisible();
   expect(operations).toHaveLength(2);expect(operations[0]).toBe(operations[1]);
 });

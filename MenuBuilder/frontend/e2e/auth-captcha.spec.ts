@@ -26,9 +26,11 @@ test("native login challenge resets after rejected credentials and does not load
   await expect(submit).toBeDisabled();
   await page.getByLabel("Сколько будет 3 + 5?").fill("8");
   await expect(submit).toBeEnabled();
+  const firstChallenge = challenges;
   await submit.click();
-  await expect(submit).toBeDisabled();
+  await expect.poll(() => challenges).toBeGreaterThan(firstChallenge);
   await expect(page.getByLabel("Сколько будет 3 + 5?")).toHaveValue("");
+  await expect(page.getByRole("button", { name: /Войти$/ })).toBeDisabled();
   expect(requests).toHaveLength(1);
   expect((requests[0] as { captcha_token: string }).captcha_token).toMatch(/fixture-challenge-\d+\.fixture-signature\.8/);
   expect(challenges).toBeGreaterThan(1);

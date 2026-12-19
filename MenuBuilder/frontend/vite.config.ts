@@ -36,12 +36,14 @@ export default defineConfig({
   },
   build: {
     manifest: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          "vendor-react": ["react", "react-dom", "react-router"],
-          "vendor-antd": ["antd", "@ant-design/icons"],
-          "vendor-axios": ["axios"],
+        codeSplitting: {
+          groups: [
+            { name: "vendor-react", test: /node_modules[\\/](react|react-dom|react-router)[\\/]/ },
+            { name: "vendor-antd", test: /node_modules[\\/](antd|@ant-design[\\/]icons)[\\/]/ },
+            { name: "vendor-axios", test: /node_modules[\\/]axios[\\/]/ },
+          ],
         },
       },
     },

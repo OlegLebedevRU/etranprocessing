@@ -379,7 +379,13 @@ test("camera preparation still expires at its original thirty-second deadline", 
   await page.clock.pauseAt(await page.evaluate(() => new Date(Date.now() + 1000)));
   await page.getByRole("button", { name: "Начать просмотр", exact: true }).click();
   await expect.poll(() => posts.filter(p => p.path.endsWith("/admission/enrollment")).length).toBeGreaterThan(0);
-  await page.clock.runFor(29000);
+  // Allow the intercepted HTTP response to settle before advancing past its own timeout.
+  for (let poll = 1; poll <= 19; poll++) {
+    await expect.poll(() => posts.filter(p => p.path.endsWith("/admission/enrollment")).length).toBe(poll);
+    await page.waitForLoadState("networkidle");
+    await page.clock.runFor(1500);
+  }
+  await page.clock.runFor(500);
   await expect(page.getByRole("button", { name: "Отменить запуск", exact: true })).toBeVisible();
   await page.clock.runFor(1001);
   // Allow the outstanding enrollment response and its next wakeup to settle.

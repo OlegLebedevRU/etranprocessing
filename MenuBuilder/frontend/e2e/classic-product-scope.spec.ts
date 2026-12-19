@@ -74,6 +74,10 @@ test("Paid renewal waits for payment and reuses order and hidden PIN on a queue 
   await page.getByRole("button", { name: "Проверить оплату и поставить в очередь" }).click();
   await page.getByRole("button", { name: /Повторить \(1\/3\)$/ }).click();
   await expect(page.getByText(taskId, { exact: true })).toBeVisible();
-  expect(queued).toEqual([{}, { order_id: orderId }, { pin_id: 9, order_id: orderId }]);
+  expect(queued).toEqual([
+    { resume_installation: false },
+    { order_id: orderId, resume_installation: false },
+    { pin_id: 9, order_id: orderId, resume_installation: false },
+  ]);
   await expect(page.getByText("000001", { exact: true })).toHaveCount(0);
 });

@@ -103,6 +103,12 @@ async function portal(page: Page, enabled: boolean) {
     } else if (path === "/api/subscriptions/orders") data = [];
     await route.fulfill({ json: data });
   });
+  await page.routeWebSocket("**/api/v1/video/portal/ws", socket => socket.onMessage(raw => {
+    const { id, op, channel } = JSON.parse(String(raw));
+    if (op !== "open") return;
+    socket.send(JSON.stringify({ id, op }));
+    if (channel === "licenses") socket.send(JSON.stringify({ id, op: "data", data: "{}" }));
+  }));
   await page.goto("/licenses");
   await expect(
     page.getByRole("heading", { name: "Подписки", exact: true }),

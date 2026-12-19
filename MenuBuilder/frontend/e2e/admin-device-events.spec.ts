@@ -3,6 +3,14 @@ import { expect, test, type Page } from "@playwright/test";
 async function fixture(page: Page, superuser = true) {
   const calls: Array<{ path: string; method: string; body: any }> = [];
   let state = "new";
+  await page.routeWebSocket("**/api/v1/video/portal/ws", socket => socket.onMessage(raw => {
+    const { id, op, channel } = JSON.parse(String(raw));
+    if (op !== "open") return;
+    socket.send(JSON.stringify({ id, op }));
+    if (channel === "admin-events" && superuser) {
+      socket.send(JSON.stringify({ id, op: "data", data: JSON.stringify({ new_count: state === "new" ? 1 : 0 }) }));
+    }
+  }));
   let change: any = null;
   await page.route("**/api/**", async route => {
     const req = route.request(); const url = new URL(req.url()); const path = url.pathname;
