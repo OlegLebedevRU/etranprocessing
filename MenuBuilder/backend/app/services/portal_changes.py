@@ -26,6 +26,7 @@ KINDS = frozenset(
 )
 feed_wake = asyncio.Event()
 connected = False
+_RETRY_SECONDS = 5
 
 
 class Watch:
@@ -144,7 +145,12 @@ async def run() -> None:
     while True:
         try:
             async with await aio_pika.connect(url, timeout=5) as connection:
+                # Remote shutdown fires the transport callbacks even when
+                # connection.closed() is still waiting for a local close.
+                lost = asyncio.Event()
+                connection.close_callbacks.add(lambda *_, event=lost: event.set())
                 channel = await connection.channel()
+                channel.close_callbacks.add(lambda *_, event=lost: event.set())
                 exchange = await channel.get_exchange("portal.changes.v1", ensure=False)
                 queue = await channel.declare_queue(
                     name,
@@ -161,11 +167,13 @@ async def run() -> None:
 
                 await queue.consume(receive, no_ack=True)
                 connected = True
+                feed_wake.set()
                 for watch in _watches:
                     watch.offer({"sync"})
-                await connection.closed()
+                await lost.wait()
         except OSError, TimeoutError, aio_pika.exceptions.AMQPException, RuntimeError:
             log.warning("Portal AMQP unavailable; retrying")
         finally:
             connected = False
-        await asyncio.sleep(5)
+            feed_wake.set()
+        await asyncio.sleep(_RETRY_SECONDS)
