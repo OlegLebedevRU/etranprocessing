@@ -11,6 +11,11 @@
 
 ### Changed
 
+- Video and console navigation reuse the current organization's device list.
+  Video, cameras, console and file manager request terminal settings only for
+  matching device IDs. File manager groups presence updates and only updates
+  its countdown while a session is draining.
+
 - Generic terminal editing no longer changes tenant directly. Schema gate accepts
   additive036; source payment history stays with the original tenant.
 

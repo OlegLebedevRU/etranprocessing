@@ -1,12 +1,11 @@
 import { onChange, watchChanges, waitForChange } from "../../utils/portalChanges";
-import { useCallback, useEffect, useRef, useState, type Key } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Key } from "react";
 import { Alert, Badge, Breadcrumb, Button, Card, Col, Empty, Input, Modal, Row, Space, Spin, Table, Tag, Tree, Typography, Upload } from "antd";
 import { ArrowLeftOutlined, ArrowRightOutlined, ArrowUpOutlined, DesktopOutlined, DownloadOutlined, FolderOutlined, HddOutlined, HomeOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router";
 import { useSession } from "../../session/SessionContext";
-import { getDevices, type DeviceListItem } from "../../api/devices";
-import { listTerminalsSettings } from "../../api/settings";
-import { selectableDevices } from "../../utils/terminalPresentation";
+import type { DeviceListItem } from "../../api/devices";
+import { loadDeviceDirectory } from "../../api/deviceDirectory";
 import { fmApi, fmError, fmRetryAfter, fmReason, fmStorage, MAX_FM_BYTES, type FmEntry, type FmOperation, type FmReadiness } from "../../api/fileManager";
 import { fmJoin, fmParent, fmWithinRoot } from "./navigation";
 import { chooseDownloadTarget, saveVerifiedDownload } from "./saveDownload";
@@ -103,7 +102,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
 
   const rememberDrain = useCallback((id: number, until: number) => {
     deadlines.current[id] = Math.max(deadlines.current[id] || 0, until);
-    if (mounted.current) setDrains({ ...deadlines.current });
+    if (mounted.current) { setNow(Date.now()); setDrains({ ...deadlines.current }); }
   }, []);
 
   // Single teardown owner. Cancel already closes the lease; do not send a second stop.
@@ -159,28 +158,47 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
     mounted.current = true; lifetime.current = new AbortController();
     const controller = lifetime.current;
     let refreshing = false;
+    let pending: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
-      if (refreshing || document.visibilityState !== "visible") return; refreshing = true;
+      if (refreshing || document.visibilityState !== "visible" || controller.signal.aborted) return;
+      clearTimeout(pending);
+      pending = undefined;
+      refreshing = true;
       try {
-        const [first, terminals] = await Promise.all([getDevices(org, { page: 1, size: target ? 1 : 100, deviceId: target }), listTerminalsSettings({ org_id: org, all: !target, device_filter: target ? String(target) : undefined })]);
-        const items = [...first.items];
-        for (let page = 2; !target && page <= first.pages; page++) items.push(...(await getDevices(org, { page, size: 100 })).items);
-        const online = target ? items.filter(item => item.device_id === target && terminals.items.some(t => t.device_id === target)) : selectableDevices(items, terminals.items).filter(item => item.status === "online");
+        const { devices, settings } = await loadDeviceDirectory(org, "files", controller.signal, target);
         if (controller.signal.aborted) return;
-        setDevices(online.map(item => ({ ...item, terminalAddress: terminals.items.find(terminal => terminal.device_id === item.device_id)?.address || undefined }))); setLoading(false);
+        setDevices(devices.map(item => ({
+          ...item, terminalAddress: settings.get(item.device_id)?.address || undefined,
+        })));
+        setLoading(false);
         // Inventory only. FM readiness is requested exclusively by select().
       } catch { if (!controller.signal.aborted) { setError("Не удалось обновить список терминалов."); setLoading(false); } }
       finally { refreshing = false; }
     };
     refreshDevices.current = load;
     const release = watchChanges(org);
-    const off = onChange(null, ["presence"], () => void load());
+    const schedule = () => {
+      if (pending || controller.signal.aborted) return;
+      pending = setTimeout(() => {
+        pending = undefined;
+        if (refreshing) schedule();
+        else void load();
+      }, 2000);
+    };
+    const off = onChange(null, ["presence"], schedule);
+    document.addEventListener("visibilitychange", load);
     void load(); const timer = setInterval(() => void load(), 90000);
-    const tick = setInterval(() => setNow(Date.now()), 1000);
     const unload = (event: BeforeUnloadEvent) => { if (current.current || locked.current || transferRef.current) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("beforeunload", unload);
-    return () => { release(); off(); mounted.current = false; controller.abort(); clearInterval(timer); clearInterval(tick); window.removeEventListener("beforeunload", unload); void close(); };
+    return () => { release(); off(); mounted.current = false; controller.abort(); clearInterval(timer); clearTimeout(pending); document.removeEventListener("visibilitychange", load); window.removeEventListener("beforeunload", unload); void close(); };
   }, [org, target, close]);
+
+  useEffect(() => {
+    const end = Math.max(0, ...Object.values(drains));
+    if (end <= now) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(1000, Math.max(0, end - Date.now())));
+    return () => clearTimeout(timer);
+  }, [drains, now]);
 
   useEffect(() => {
     if (!connected) return;
@@ -342,7 +360,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
   };
 
   const selectedRoot = (device && roots[device]?.find(root => fmWithinRoot(path, [root]))) || "";
-  const treeData = [{ key: "all", title: "Обзор парка", icon: <HomeOutlined />, isLeaf: true }, ...devices.filter(item => `${item.device_id} ${item.description || ""} ${item.terminalAddress || ""}`.toLowerCase().includes(search.toLowerCase())).map(item => {
+  const treeData = useMemo(() => [{ key: "all", title: "Обзор парка", icon: <HomeOutlined />, isLeaf: true }, ...devices.filter(item => `${item.device_id} ${item.description || ""} ${item.terminalAddress || ""}`.toLowerCase().includes(search.toLowerCase())).map(item => {
     const ready = availability[item.device_id];
     const remaining = Math.max(0, Math.ceil(((drains[item.device_id] || 0) - now) / 1000));
     const status = remaining ? `Завершение ${remaining} с` : ready ? (fmReason[ready.state] || ready.state) : "Проверка при подключении";
@@ -357,7 +375,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
       disabled: remaining > 0,
       children: roots[item.device_id]?.map(root => ({ key: `d:${item.device_id}:${root}`, title: root, icon: <HddOutlined />, isLeaf: true })),
     };
-  })];
+  })], [devices, search, availability, drains, now, roots]);
   const onNode = (key: string) => {
     if (key === "all") void select();
     else if (key.startsWith("t:")) void select(Number(key.slice(2)));

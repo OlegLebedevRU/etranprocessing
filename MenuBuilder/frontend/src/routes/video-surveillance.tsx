@@ -16,10 +16,8 @@ import {
   Typography,
 } from "antd";
 import { DesktopOutlined, VideoCameraOutlined } from "@ant-design/icons";
-import {
-  DeviceListItem,
-  getDevices,
-} from "../api/devices";
+import type { DeviceListItem } from "../api/devices";
+import { loadDeviceDirectory } from "../api/deviceDirectory";
 import {
   acquireControlLease,
   CameraSource,
@@ -39,7 +37,6 @@ import {
   StreamPresenceInfo,
 } from "../api/video";
 import { SessionLifecycleCoordinator } from "../utils/sessionLifecycle";
-import { listTerminalsSettings } from "../api/settings";
 import { JanusStreamingClient } from "../api/janusClient";
 import { useSession } from "../session/SessionContext";
 import { useRemoteControl } from "../hooks/useRemoteControl";
@@ -51,12 +48,10 @@ import { hasPermission, PERMISSION_VIDEO_VIEW } from "../utils/permissions";
 import { CameraPicker } from "../components/video/CameraPicker";
 import { getCameraName, getDisplayName } from "../components/video/SourceSelector";
 import { VideoToolbar } from "../components/video/VideoToolbar";
-import { selectableDevices } from "../utils/terminalPresentation";
 import { VideoPlayerScreen } from "../components/video/VideoPlayerScreen";
 import type { StreamStage } from "../components/video/StreamControls";
 import RefusalReasonCard from "../components/RefusalReasonCard";
 import { CameraSettings } from "../components/video/CameraSettings";
-import { isOpenIpcCamera } from "../utils/cameraState";
 import { CameraAttempt } from "../utils/cameraAttempt";
 import { admitCamera, readCameraForStart } from "../utils/cameraAdmission";
 import { browserVideoCodecs } from "../utils/browserVideoCodecs";
@@ -193,7 +188,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   const [terminalAddresses, setTerminalAddresses] = useState<Record<number, string>>({});
   const [terminalNames, setTerminalNames] = useState<Record<number, string>>({});
   const [loadingDevices, setLoadingDevices] = useState<boolean>(true);
-  const [selectedDevice, setSelectedDevice] = useState<DeviceListItem | null>(null);
+  const selectedDevice = useMemo(() => linkedDevice(devices, searchParams) ?? null, [devices, searchParams]);
   const [cameraSettingsBusy, setCameraSettingsBusy] = useState(false);
   const [showCameraStats, setShowCameraStats] = useState(false);
 
@@ -251,74 +246,39 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   const prevFramesRef = useRef<{ frames: number; time: number } | null>(null);
 
   // Загрузка терминалов и их адресов
-  const deviceGeneration = useRef(0);
+  const directoryRequest = useRef<AbortController | null>(null);
   const loadDevices = useCallback(async () => {
-    const currentGeneration = ++deviceGeneration.current;
+    directoryRequest.current?.abort();
+    const controller = new AbortController();
+    directoryRequest.current = controller;
     setLoadingDevices(true);
     try {
-      const [res, settingsData] = await Promise.all([
-        getDevices(orgId, { page: 1, size: 100 }),
-        listTerminalsSettings({ org_id: orgId, all: true }).catch(error => {
-          if (cameraOnly && error?.response?.status === 403) return { items: [] };
-          throw error;
-        }),
-      ]);
-      const settingsList = "items" in settingsData ? settingsData.items : [];
-
-      let allItems = res.items || [];
-      if (res.pages > 1) {
-        for (let p = 2; p <= res.pages; p++) {
-          const nextRes = await getDevices(orgId, { page: p, size: 100 });
-          allItems = allItems.concat(nextRes.items || []);
-        }
+      const { devices, settings } = await loadDeviceDirectory(
+        orgId, cameraOnly ? "camera" : "desktop", controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const addresses: Record<number, string> = {};
+      const names: Record<number, string> = {};
+      for (const device of devices) {
+        const terminal = settings.get(device.device_id);
+        names[device.device_id] = terminal?.note || "";
+        addresses[device.device_id] = terminal?.address ||
+          device.tags.find(t => ["address", "location", "addr"].includes(t.tag))?.value || "";
       }
-
-      // Формирование словаря адресов: device_id -> address
-      const addrMap: Record<number, string> = {};
-      for (const t of settingsList) {
-        if (t.device_id && t.address) {
-          addrMap[t.device_id] = t.address;
-        }
-      }
-      for (const d of allItems) {
-        if (!addrMap[d.device_id] && Array.isArray(d.tags)) {
-          const addrTag = d.tags.find(
-            (t) => t.tag === "address" || t.tag === "location" || t.tag === "addr"
-          );
-          if (addrTag?.value) addrMap[d.device_id] = addrTag.value;
-        }
-      }
-
-      if (currentGeneration !== deviceGeneration.current) return;
-      allItems = cameraOnly ? allItems.filter(isOpenIpcCamera) : selectableDevices(allItems, settingsList)
-        .filter(device => device.tags.some(tag => tag.tag === "sys" && tag.value === "windows"));
-      setTerminalAddresses(addrMap);
-      setTerminalNames(Object.fromEntries(settingsList.map(item => [item.device_id, item.note || ""])));
-      setDevices(allItems);
-
-      setSelectedDevice((prev) => {
-        const target = linkedDevice(allItems, searchParams);
-        if (target !== undefined) return target;
-        if (prev && allItems.some((d) => d.device_id === prev.device_id)) {
-          return allItems.find(d => d.device_id === prev.device_id) || null;
-        }
-        return null;
-      });
+      setTerminalAddresses(addresses);
+      setTerminalNames(names);
+      setDevices(devices);
     } catch (err: any) {
-      if (currentGeneration !== deviceGeneration.current) return;
-      message.error(err?.message || "Ошибка загрузки списка терминалов");
+      if (!controller.signal.aborted) message.error(err?.message || "Ошибка загрузки списка терминалов");
     } finally {
-      if (currentGeneration === deviceGeneration.current) setLoadingDevices(false);
+      if (!controller.signal.aborted) setLoadingDevices(false);
     }
-  }, [orgId, searchParams, cameraOnly]);
+  }, [orgId, cameraOnly]);
 
   useEffect(() => {
-    if (!userLoading) {
-      loadDevices();
-    }
-    return () => { deviceGeneration.current += 1; };
+    if (!userLoading) void loadDevices();
+    return () => directoryRequest.current?.abort();
   }, [loadDevices, userLoading]);
-
 
   // Обработчики кликов удалённого управления
   const handleClickResult = useCallback((res: ClickResult) => {
@@ -724,7 +684,6 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       setBannerError(null);
       setRefusalNotice(null);
       await stopSession();
-      setSelectedDevice(device);
       setSearchParams({ device_id: String(device.device_id) }, { replace: true });
       setFreshFrames(false);
       setVideoResolution("");
@@ -1129,7 +1088,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     else if (isViewer) void handleViewerConnect(intent.device);
   });
   const busy = streamStage === "starting" || streamStage === "stopping";
-  const sources = inventoryDeviceId === selectedDevice?.device_id ? [
+  const sources = useMemo(() => inventoryDeviceId === selectedDevice?.device_id ? [
     ...(inventory?.displays || []).map((d, i) => ({
       key: `desktop:${d.id || d.desktop_id || i}`, name: getDisplayName(d, i),
       detail: [d.resolution || (d.width && d.height ? `${d.width}×${d.height}` : ""), (d.primary || d.is_primary) && "Основной"].filter(Boolean).join(" · "), disabled: false,
@@ -1137,9 +1096,22 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     ...(inventory?.cameras || []).map((c, i) => ({
       key: `usb-camera:${c.id || c.camera_id || i}`, name: getCameraName(c, i), detail: "USB", disabled: c.available === false,
     })),
-  ] : [];
-  const visibleDevices = devices.filter(d => [d.device_id, d.sn, terminalNames[d.device_id], terminalAddresses[d.device_id]]
-    .join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  ] : [], [inventoryDeviceId, selectedDevice?.device_id, inventory]);
+  const visibleDevices = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return devices;
+    return devices.filter(d => [d.device_id, d.sn, terminalNames[d.device_id], terminalAddresses[d.device_id]]
+      .join(" ").toLowerCase().includes(term));
+  }, [query, devices, terminalNames, terminalAddresses]);
+  const treeData = useMemo(() => visibleDevices.map(d => ({
+    key: d.device_id,
+    title: [d.device_id, terminalNames[d.device_id]].filter(Boolean).join(" · "),
+    icon: <DesktopOutlined />, disabled: busy || d.is_blocked, isLeaf: false,
+    children: d.device_id === selectedDevice?.device_id ? sources.map(src => ({
+      key: src.key, title: src.name, disabled: src.disabled, isLeaf: true,
+      icon: src.key.startsWith("desktop:") ? <DesktopOutlined /> : <VideoCameraOutlined />,
+    })) : undefined,
+  })), [visibleDevices, terminalNames, busy, selectedDevice?.device_id, sources]);
   const selectDevice = async (d: DeviceListItem) => {
     if (selectionPending.current || d.is_blocked || busy) return;
     if (d.device_id === selectedDevice?.device_id && !cameraOnly) { await goBack(false); return; }
@@ -1171,7 +1143,6 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       await stopSession();
       setOpenedSource("");
       if (root) {
-        setSelectedDevice(null);
         setSearchParams({}, { replace: true });
         setCameraCatalog(true);
       }
@@ -1195,10 +1166,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
             if (device) void selectDevice(device);
             else if (typeof info.node.key === "string") void openSource(info.node.key);
           }}
-          treeData={visibleDevices.map(d => ({ key: d.device_id, title: [d.device_id, terminalNames[d.device_id]].filter(Boolean).join(" · "),
-            icon: <DesktopOutlined />, disabled: busy || d.is_blocked, isLeaf: false,
-            children: d.device_id === selectedDevice?.device_id ? sources.map(src => ({key: src.key, title: src.name,
-              icon: src.key.startsWith("desktop:") ? <DesktopOutlined /> : <VideoCameraOutlined />, disabled: src.disabled, isLeaf: true})) : undefined }))} />
+          treeData={treeData} />
       </aside>}
       <main>
         {cameraOnly && <div hidden={!!showPlayer}><CameraPicker devices={devices} terminalAddresses={terminalAddresses}
@@ -1206,6 +1174,8 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           onSelectDevice={d => void selectDevice(d)} /></div>}
         {!cameraOnly && <nav aria-label="Навигация по экранам">
           {!isMobile && <Button onClick={() => setTreeVisible(v => !v)}>{treeVisible ? "Скрыть дерево" : "Показать дерево"}</Button>}
+          <Button loading={loadingDevices} disabled={busy || !!showPlayer}
+            onClick={() => void loadDevices()}>Обновить список</Button>
           <Button type="link" disabled={!selectedDevice || busy} onClick={() => void goBack(true)}>Обзор парка</Button>
           {selectedDevice && <> / <Button type="link" disabled={!openedSource || busy} onClick={() => void goBack(false)}>Терминал {selectedDevice.device_id}</Button></>}
           {openedSource && <Text>{sources.find(s => s.key === openedSource)?.name}</Text>}

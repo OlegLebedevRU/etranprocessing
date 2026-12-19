@@ -18,12 +18,11 @@ import {
   DesktopOutlined,
 } from "@ant-design/icons";
 import { useNavigate, useSearchParams } from "react-router";
-import { getDevices, type DeviceListItem } from "../../api/devices";
+import type { DeviceListItem } from "../../api/devices";
 import { useSession } from "../../session/SessionContext";
 import DeviceConsoleTab from "../devices/DeviceConsoleTab";
 import { linkedDevice } from "../../utils/deviceSelection";
-import { listTerminalsSettings } from "../../api/settings";
-import { selectableDevices } from "../../utils/terminalPresentation";
+import { loadDeviceDirectory } from "../../api/deviceDirectory";
 
 const { Text, Title, Paragraph } = Typography;
 
@@ -40,50 +39,33 @@ function TenantConsolePage() {
 
   const [loading, setLoading] = useState(true);
   const [devices, setDevices] = useState<DeviceListItem[]>([]);
-  const [selectedDevice, setSelectedDevice] = useState<DeviceListItem | null>(null);
-  const generation = useRef(0);
+  const target = linkedDevice(devices, searchParams);
+  const selectedDevice = target === undefined ? devices[0] ?? null : target;
+  const request = useRef<AbortController | null>(null);
 
   const fetchDevices = useCallback(async () => {
-    const currentGeneration = ++generation.current;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
     try {
-      const [res, terminals] = await Promise.all([getDevices(orgId, { page: 1, size: 100 }), listTerminalsSettings({ org_id: orgId, all: true })]);
-      let items = [...(res.items || [])];
-      for (let page = 2; page <= res.pages; page++) {
-        items.push(...(await getDevices(orgId, { page, size: 100 })).items);
-      }
-      if (currentGeneration !== generation.current) return;
-      items = selectableDevices(items, terminals.items);
-      setDevices(items);
-
-      const target = linkedDevice(items, searchParams);
-      if (target !== undefined) {
-        setSelectedDevice(target);
-        return;
-      }
-
-      setSelectedDevice((prev) => {
-        if (prev && items.some((d) => d.device_id === prev.device_id)) {
-          return prev;
-        }
-        return items.length > 0 ? items[0] : null;
-      });
+      const result = await loadDeviceDirectory(orgId, "console", controller.signal);
+      if (!controller.signal.aborted) setDevices(result.devices);
     } catch {
-      if (currentGeneration === generation.current) { setDevices([]); setSelectedDevice(null); }
+      if (!controller.signal.aborted) setDevices([]);
     } finally {
-      if (currentGeneration === generation.current) setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [orgId, searchParams]);
+  }, [orgId]);
 
   useEffect(() => {
     void fetchDevices();
-    return () => { generation.current += 1; };
+    return () => request.current?.abort();
   }, [fetchDevices]);
 
   const handleDeviceChange = (deviceId: number) => {
     const found = devices.find((d) => d.device_id === deviceId);
     if (found) {
-      setSelectedDevice(found);
       setSearchParams({ device_id: String(found.device_id) });
     }
   };

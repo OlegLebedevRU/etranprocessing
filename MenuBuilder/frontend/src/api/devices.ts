@@ -354,7 +354,8 @@ export function mapDeviceToListItem(device: DeviceItem): DeviceListItem {
 
 export async function getDevices(
   orgIdOrParams: number | GetDevicesParams,
-  options?: Omit<GetDevicesParams, "orgId" | "org_id">
+  options?: Omit<GetDevicesParams, "orgId" | "org_id">,
+  signal?: AbortSignal,
 ): Promise<DeviceListResponse> {
   const queryParams: Record<string, any> = {};
 
@@ -396,6 +397,7 @@ export async function getDevices(
 
   const { data } = await client.get<DeviceListRawResponse | DeviceItem[]>("/internal/v1/devices/", {
     params: queryParams,
+    signal,
   });
 
   if (Array.isArray(data)) {
