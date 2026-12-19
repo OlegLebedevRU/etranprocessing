@@ -30,6 +30,13 @@ COMPONENTS = {
         "service": "l4mcp",
         "compose": "/home/user1/compose.yaml",
     },
+    "l4media-janus": {
+        "directory": "l4media/janus",
+        "context": "l4media/janus",
+        "project": "l4media",
+        "service": "janus",
+        "compose": "/home/user1/l4media/compose.yaml",
+    },
     "l4media-ingress": {
         "directory": "l4media/ingress",
         "context": "l4media/ingress",
@@ -80,6 +87,8 @@ def select_components(paths, event, component="all", bootstrap=""):
             }:
                 selected.update(COMPONENTS)
             for name, spec in COMPONENTS.items():
+                if name == "l4media-janus" and path.endswith(".jcfg"):
+                    continue
                 if path.startswith(spec["directory"] + "/"):
                     selected.add(name)
             if path.startswith("shared/"):

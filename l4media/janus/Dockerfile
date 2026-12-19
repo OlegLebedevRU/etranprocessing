@@ -1,15 +1,15 @@
-# Upstream version matches the accepted production Janus before this packaging change.
-FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS builder
-RUN apt-get update && apt-get install -y --no-install-recommends \
+## Janus v1.4.7, pinned source and matching checksum.
+FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS builder
+RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
     ca-certificates curl build-essential autoconf automake libtool pkg-config \
     libglib2.0-dev libjansson-dev libconfig-dev libnice-dev libssl-dev \
     libsrtp2-dev libusrsctp-dev libmicrohttpd-dev libwebsockets-dev libcurl4-openssl-dev \
     libogg-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 RUN curl --fail --location --retry 3 \
-      https://codeload.github.com/meetecho/janus-gateway/tar.gz/3c39ce8cf11c54cf6f1607030a47ac9db798389a \
+      https://codeload.github.com/meetecho/janus-gateway/tar.gz/48798c2b77e148ae5de7cbc1f7b3aa7506954890 \
       -o janus-source.tar.gz \
-    && echo 'a3e211e601980f0f618e1189705a2d23d36abc2b81c178a4c5cf20072edb19e5  janus-source.tar.gz' | sha256sum -c - \
+    && echo 'b7e7d3072c5a513439fea13b9a32e3c4b6065f2f527946dafc1d29d429c21198  janus-source.tar.gz' | sha256sum -c - \
     && mkdir source && tar -xzf janus-source.tar.gz --strip-components=1 -C source
 WORKDIR /build/source
 RUN ./autogen.sh && ./configure --prefix=/usr/local \
@@ -21,10 +21,10 @@ RUN ./autogen.sh && ./configure --prefix=/usr/local \
     && mkdir -p /usr/local/share/l4media \
     && cp COPYING /build/janus-source.tar.gz /usr/local/share/l4media/
 
-FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libglib2.0-0 libjansson4 libconfig9 libnice10 libssl3 \
-    libsrtp2-1 libusrsctp2 libmicrohttpd12 libwebsockets17 libcurl4 libogg0 \
+FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
+RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
+    ca-certificates libglib2.0-0t64 libjansson4 libconfig11 libnice10 libssl3t64 \
+    libsrtp2-1 libusrsctp2 libmicrohttpd12t64 libwebsockets19t64 libcurl4t64 libogg0 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /usr/local/ /usr/local/
 RUN ldconfig
@@ -32,8 +32,8 @@ ARG SOURCE_REVISION
 ARG SOURCE_ARCHIVE_SHA256
 LABEL org.opencontainers.image.revision=$SOURCE_REVISION \
       io.l4desk.source-archive-sha256=$SOURCE_ARCHIVE_SHA256 \
-      io.l4desk.janus-upstream-revision="3c39ce8cf11c54cf6f1607030a47ac9db798389a" \
-      io.l4desk.janus-upstream-sha256="a3e211e601980f0f618e1189705a2d23d36abc2b81c178a4c5cf20072edb19e5" \
+      io.l4desk.janus-upstream-revision="48798c2b77e148ae5de7cbc1f7b3aa7506954890" \
+      io.l4desk.janus-upstream-sha256="b7e7d3072c5a513439fea13b9a32e3c4b6065f2f527946dafc1d29d429c21198" \
       org.opencontainers.image.licenses="GPL-3.0-only"
 COPY private-config-entrypoint.sh /usr/local/bin/l4media-private-config
 RUN chmod 755 /usr/local/bin/l4media-private-config

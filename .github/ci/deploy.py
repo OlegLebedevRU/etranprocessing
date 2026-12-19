@@ -66,9 +66,9 @@ def atomic_json(path, data):
             os.close(descriptor)
 
 
-def compose_command(component, override):
+def compose_command(component, override=None):
     spec = DEPLOY_COMPONENTS[component]
-    return [
+    command = [
         "sudo",
         "-n",
         "docker",
@@ -77,9 +77,13 @@ def compose_command(component, override):
         spec["project"],
         "-f",
         spec["compose"],
-        "-f",
-        str(override),
     ]
+    private = Path(spec["compose"]).with_name("compose.override.yaml")
+    if private.is_file():
+        command.extend(["-f", private.as_posix()])
+    if override is not None:
+        command.extend(["-f", str(override)])
+    return command
 
 
 def publish_static(source, destination):
@@ -116,6 +120,21 @@ def health(component, container):
             f"r=urllib.request.urlopen('http://127.0.0.1:8000/{endpoint}', timeout=5); "
             "assert r.status == 200",
         )
+    elif component == "l4media-janus":
+        info = json.loads(
+            docker(
+                "exec",
+                "l4media-ingress",
+                "curl",
+                "-fsS",
+                "--max-time",
+                "5",
+                "http://janus:8088/janus/info",
+                capture=True,
+            )
+        )
+        if "janus.plugin.streaming" not in info.get("plugins", {}):
+            raise RuntimeError("Janus streaming plugin is unavailable")
     elif component == "l4media-ingress":
         docker(
             "exec",
@@ -169,17 +188,15 @@ def wait_healthy(component, container):
 def deploy_service(component, image, revision):
     spec = DEPLOY_COMPONENTS[component]
     override = STATE / (spec["project"] + "-images.json")
-    previous = json.loads(override.read_text()) if override.exists() else {"services": {}}
-    base = [
-        "sudo",
-        "-n",
-        "docker",
-        "compose",
-        "--project-name",
-        spec["project"],
-        "-f",
-        spec["compose"],
-    ]
+    base = compose_command(component)
+    managed = Path(spec["compose"]).with_name("compose.override.yaml").is_file()
+    # Private settings stay in the root-owned file. A scoped candidate must
+    # never reintroduce overrides from another service's previous deployment.
+    if managed:
+        override = STATE / (component + "-images.json")
+    previous = (
+        json.loads(override.read_text()) if not managed and override.exists() else {"services": {}}
+    )
     services = [spec["service"]]
     if (
         component == "menubuilder-backend"
@@ -187,6 +204,12 @@ def deploy_service(component, image, revision):
     ):
         services.insert(0, "jwt-issuer-signer")
     updated = copy.deepcopy(previous)
+    if (
+        component == "app1"
+        and managed
+        and "camera-runtime" in run(*base, "config", "--services", capture=True).splitlines()
+    ):
+        services.append("camera-runtime")
     for service in services:
         container = run(*base, "ps", "-q", service, capture=True)
         if not container or "\n" in container:
@@ -194,6 +217,8 @@ def deploy_service(component, image, revision):
         old_image = docker("inspect", "--format", "{{.Config.Image}}", container, capture=True)
         previous = update_override(previous, service, old_image)
         updated = update_override(updated, service, image, candidate=True)
+    if component == "l4media-ingress" and managed:
+        updated["services"]["ingress"]["environment"] = {"L4MEDIA_SOURCE_REVISION": revision}
     candidate = STATE / (component + "-candidate.json")
     atomic_json(candidate, updated)
     command = compose_command(component, candidate)
@@ -238,7 +263,8 @@ def deploy_service(component, image, revision):
         for service in services:
             container = run(*command, "ps", "-q", service, capture=True)
             wait_healthy(
-                "jwt-issuer-signer" if service == "jwt-issuer-signer" else component, container
+                service if service in {"jwt-issuer-signer", "camera-runtime"} else component,
+                container,
             )
             actual = docker("inspect", "--format", "{{.Image}}", container, capture=True)
             if actual != expected:
@@ -262,7 +288,8 @@ def deploy_service(component, image, revision):
         for service in services:
             container = run(*command, "ps", "-q", service, capture=True)
             wait_healthy(
-                "jwt-issuer-signer" if service == "jwt-issuer-signer" else component, container
+                service if service in {"jwt-issuer-signer", "camera-runtime"} else component,
+                container,
             )
         raise
     atomic_json(override, updated)

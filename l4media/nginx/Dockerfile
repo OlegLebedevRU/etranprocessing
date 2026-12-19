@@ -1,7 +1,7 @@
-FROM nginx:stable-alpine@sha256:862dc06c359bfe5d3211e4106269f040d261e269e58ebf17060d8328c45067c0
+FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 
 # Remove default http configurations and create directories
-RUN apk add --no-cache openssl \
+RUN apk upgrade --no-cache && apk add --no-cache openssl \
     && rm -rf /etc/nginx/conf.d/* && mkdir -p /etc/nginx/stream.d /crt
 
 # Use custom nginx.conf with stream block

@@ -1,7 +1,7 @@
 # Stage 1: Build binary
-FROM alpine:3.19@sha256:b58899f069c47216f6002a6850143dc6fae0d35eb8b0df9300bbe6327b9c2171 AS builder
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS builder
 
-RUN apk add --no-cache gcc musl-dev make hiredis-dev jansson-dev
+RUN apk upgrade --no-cache && apk add --no-cache gcc musl-dev make hiredis-dev jansson-dev
 
 WORKDIR /build
 COPY Makefile ./
@@ -14,9 +14,9 @@ RUN make test CFLAGS="-O2 -Wall -Wextra -Werror -pedantic -std=c11 -D_GNU_SOURCE
 RUN make CFLAGS="-O2 -Wall -Wextra -Werror -pedantic -std=c11 -D_GNU_SOURCE" LDFLAGS="-lhiredis -ljansson"
 
 # Stage 2: Minimal runtime
-FROM alpine:3.19@sha256:b58899f069c47216f6002a6850143dc6fae0d35eb8b0df9300bbe6327b9c2171
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
-RUN apk add --no-cache curl ca-certificates hiredis jansson
+RUN apk upgrade --no-cache && apk add --no-cache curl ca-certificates hiredis jansson
 
 WORKDIR /app
 ARG SOURCE_REVISION
