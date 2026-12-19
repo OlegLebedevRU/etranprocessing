@@ -77,6 +77,17 @@ class MatrixTests(unittest.TestCase):
 
 
 class DeploymentTests(unittest.TestCase):
+    def setUp(self):
+        # Unit tests must not probe the production user's home on the builder.
+        original = Path.is_file
+        probe = patch.object(
+            Path,
+            "is_file",
+            lambda path: path.name != "compose.override.yaml" and original(path),
+        )
+        probe.start()
+        self.addCleanup(probe.stop)
+
     def test_deployer_syntax_is_compatible_with_builder_python(self):
         ast.parse(Path(deploy.__file__).read_text(), feature_version=(3, 12))
 
