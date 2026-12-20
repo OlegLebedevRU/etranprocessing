@@ -140,7 +140,13 @@ async def load_video_status(
     expected_stream_instance_id: str | None = None,
 ) -> dict[str, Any]:
     """Enrich an authorized lease snapshot via IoT's full video-state reader."""
-    status = await iot.remote_input_status(sn, org_id=org_id, user=user)
+    status = await iot.remote_input_status(
+        sn,
+        org_id=org_id,
+        user=user,
+        include_video=settings.video_contract_v2_enabled,
+        camera_contract=camera_contract,
+    )
     lease = status.get("lease") or {}
     if (
         not settings.video_contract_v2_enabled
@@ -148,22 +154,26 @@ async def load_video_status(
         or lease.get("scope") == "view"
     ):
         return status
-    state_options: dict[str, Any] = {}
-    if camera_contract:
-        state_options["camera_contract"] = camera_contract
-    try:
-        raw = await iot.remote_video_v2(
-            sn,
-            "state",
-            lease_id=str(lease["lease_id"]),
-            org_id=org_id,
-            user=user,
-            **state_options,
-        )
-    except HTTPException as exc:
-        if exc.status_code == 404:
-            return status  # Existing v1 lease has no v2 record.
-        raise
+    if "video_state" in status:
+        status = dict(status)
+        raw = status.pop("video_state")
+        if raw is None:
+            return status
+    else:
+        # Older app1 versions omit the field. Only those need a separate GET.
+        try:
+            raw = await iot.remote_video_v2(
+                sn,
+                "state",
+                lease_id=str(lease["lease_id"]),
+                org_id=org_id,
+                user=user,
+                camera_contract=camera_contract or False,
+            )
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            return status
     stream = confirmed_video_stream(
         raw, sn, str(lease["lease_id"]), camera_contract, expected_stream_instance_id
     )

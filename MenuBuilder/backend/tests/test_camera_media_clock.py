@@ -216,3 +216,29 @@ def test_fixed_clock_id_cannot_change_during_an_attempt():
             roundtrip_ms=1,
             expected_clock_id=str(uuid4()),
         )
+
+
+@pytest.mark.anyio
+async def test_combined_status_distinguishes_empty_record_from_missing_field(
+    monkeypatch,
+):
+    from app.services.video_contract import load_video_status
+
+    monkeypatch.setattr(settings, "video_contract_v2_enabled", True)
+    lease = {"scope": "stream", "lease_id": str(uuid4())}
+    result = {"agent": {}, "lease": lease}
+    from unittest.mock import MagicMock
+
+    from app.services.iot_client import IotPlatformClient
+
+    iot = MagicMock(
+        spec=IotPlatformClient,
+        remote_input_status=AsyncMock(return_value=dict(result, video_state=None)),
+        remote_video_v2=AsyncMock(side_effect=HTTPException(404)),
+    )
+    assert await load_video_status(iot, "device", org_id=1, user={}) == result
+    assert iot.remote_input_status.await_args.kwargs["include_video"]
+    iot.remote_video_v2.assert_not_awaited()
+    iot.remote_input_status.return_value = result
+    assert await load_video_status(iot, "device", org_id=1, user={}) == result
+    iot.remote_video_v2.assert_awaited_once()

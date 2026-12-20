@@ -154,6 +154,20 @@ function formatVideoError(err: any): { title: string; message: string; code: str
   };
 }
 
+async function releasePublisher(deviceId: number, leaseId: string, publisherOwned = true) {
+  if (!publisherOwned) return;
+  try {
+    await stopDeviceStream(deviceId, leaseId);
+  } catch (err) {
+    console.warn("Video route stop failed", err);
+  }
+  try {
+    await releaseControlLease(deviceId, leaseId);
+  } catch (err) {
+    console.warn("Video lease release failed", err);
+  }
+}
+
 export default function VideoSurveillancePage({ cameraOnly = false }: { cameraOnly?: boolean }) {
   const { user } = useSession();
   return <TenantVideoSurveillancePage key={`${user?.org_id ?? "none"}:${cameraOnly}`} cameraOnly={cameraOnly} />;
@@ -301,15 +315,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       onKeepaliveRequest: async (deviceId, leaseId, signal) => {
         await keepaliveControlLease(deviceId, leaseId, signal);
       },
-      onReleaseRequest: async (deviceId, leaseId, publisherOwned) => {
-        if (publisherOwned === false) return;
-        try {
-          await stopDeviceStream(deviceId, leaseId);
-        } catch (err) {
-          console.warn("Video route stop failed", err);
-        }
-        await releaseControlLease(deviceId, leaseId);
-      },
+      onReleaseRequest: releasePublisher,
       onScopeChangeRequest: async (deviceId, scope) => {
         await changeControlScope(deviceId, scope);
       },
@@ -402,20 +408,12 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     terminalFailureRef.current = false;
     // A lease can exist before stream_start registers the coordinator session.
     const pendingLease = leaseRef.current;
+    leaseRef.current = null;
     const coordinatedLeaseId = coordinatorRef.current.session?.leaseId;
     await rcRef.current.disable("session_stopped");
     await coordinatorRef.current.stopSession(reason);
     if (pendingLease && pendingLease.id !== coordinatedLeaseId) {
-      try {
-        await stopDeviceStream(pendingLease.deviceId, pendingLease.id);
-      } catch (err) {
-        console.warn("Pending video route stop failed", err);
-      }
-      try {
-        await releaseControlLease(pendingLease.deviceId, pendingLease.id);
-      } catch (err) {
-        console.warn("Pending video lease release failed", err);
-      }
+      await releasePublisher(pendingLease.deviceId, pendingLease.id);
     }
 
     if (statsTimerRef.current) {
@@ -437,9 +435,6 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       videoRef.current.srcObject = null;
     }
 
-    if (leaseRef.current) {
-      leaseRef.current = null;
-    }
     setActiveLeaseId(null);
 
     setIsSessionActive(false);
@@ -806,7 +801,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     startAttemptRef.current = attempt;
     playbackAttemptRef.current = attempt;
     const deviceId = selectedDevice.device_id;
-    let ownedLease: string | undefined;
+    let unregisteredLease: string | undefined;
     let admissionTicket: string | undefined;
 
     try {
@@ -827,10 +822,11 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       setStatusText("Запуск видео…");
       // 1. Оператор запрашивает аренду со scope 'stream'
       const leaseRes = await acquireControlLease(selectedDevice.device_id, "stream", cameraOnly ? 60 : undefined);
-      ownedLease = leaseRes.lease_id;
+      unregisteredLease = leaseRes.lease_id;
       attempt.check();
       setActiveLeaseId(leaseRes.lease_id);
       leaseRef.current = { id: leaseRes.lease_id, deviceId: selectedDevice.device_id };
+      unregisteredLease = undefined; // stopSession owns cleanup from this point.
 
       // 2. Route-before-Start: подготовка медиаканала (ingress и Janus mountpoint) ДО запуска FFmpeg
       setStatusText("Подготовка медиаканала (маршрутизация)...");
@@ -943,10 +939,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       }, 5000);
     } catch (err: any) {
       if (attempt.signal.aborted) {
-        if (ownedLease) {
-          await stopDeviceStream(deviceId, ownedLease).catch(() => {});
-          await releaseControlLease(deviceId, ownedLease).catch(() => {});
-        }
+        if (unregisteredLease) await releasePublisher(deviceId, unregisteredLease);
         if (attempt.timedOut && startAttemptRef.current === attempt) {
           await stopSession("start_timeout");
           setStreamStage("failed");
@@ -973,21 +966,8 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     startAttemptRef.current?.cancel();
     if (!selectedDevice) return;
     setStreamStage("stopping");
-    if (cameraOnly) {
-      // The coordinator owns the single STOP and lease release, including a
-      // lease acquired before START. Joining observers only detach locally.
-      await stopSession("operator_stop");
-      message.info("Трансляция остановлена");
-      return;
-    }
-    try {
-      const curLease = coordinatorRef.current.session?.leaseId || activeLeaseId;
-      if (curLease) {
-        await stopDeviceStream(selectedDevice.device_id, curLease);
-      }
-    } catch {
-      // ignore
-    }
+    // The coordinator owns STOP and release for both desktops and cameras.
+    // Pending leases are handled by stopSession, observers only detach.
     await stopSession("operator_stop");
     message.info("Трансляция остановлена");
   };

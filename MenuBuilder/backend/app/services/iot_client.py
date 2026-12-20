@@ -27,6 +27,12 @@ def mask_api_key(api_key: str) -> str:
     return f"{prefix}{'*' * mask_len}{suffix}"
 
 
+def _video_headers(contract: bool | str) -> dict[str, str]:
+    from app.services.camera_contract import camera_headers
+
+    return {**camera_headers(contract), "X-L4-Media-Contract": "l4-media/3.0.0"}
+
+
 class IotPlatformClient:
     def __init__(
         self,
@@ -439,6 +445,9 @@ class IotPlatformClient:
         sn: str,
         org_id: int | None = None,
         user: dict[str, Any] | None = None,
+        *,
+        include_video: bool = False,
+        camera_contract: str | None = None,
     ) -> dict[str, Any]:
         """Fetch remote input status (agent presence & lease) from app1."""
         if not self.base_url or not settings.remote_control_enabled:
@@ -461,6 +470,9 @@ class IotPlatformClient:
 
         url = f"{self.base_url}/api/internal/v1/remote-input/devices/{sn}/status"
         headers = self._get_headers(org_id=org_id, user=user)
+        if include_video:
+            headers.update(_video_headers(camera_contract or False))
+            url += "?include_video=true"
         try:
             async with service_client(timeout=self.timeout) as client:
                 resp = await client.get(url, headers=headers)
@@ -607,10 +619,7 @@ class IotPlatformClient:
             raise HTTPException(503, detail={"code": "remote_control_unavailable"})
         prefix = f"{self.base_url}/api/internal/v1/remote-input"
         headers = self._get_headers(org_id=org_id, user=user)
-        from app.services.camera_contract import camera_headers
-
-        headers.update(camera_headers(camera_contract))
-        headers["X-L4-Media-Contract"] = "l4-media/3.0.0"
+        headers.update(_video_headers(camera_contract))
         if quality_writer_key is not None and action == "start":
             headers["X-Video-Quality-Writer"] = quality_writer_key
         if camera_readiness is not None:
@@ -858,13 +867,10 @@ class IotPlatformClient:
         headers = self._get_headers(org_id=org_id, user=user)
         params = {"wait_ack": "true"} if wait_ack else {}
         if include_video:
-            from app.services.camera_contract import camera_headers
-
             params["include_video"] = "true"
             if camera_contract:
                 params["include_video_lease"] = "true"
-            headers["X-L4-Media-Contract"] = "l4-media/3.0.0"
-            headers.update(camera_headers(camera_contract or False))
+            headers.update(_video_headers(camera_contract or False))
         payload = {}
         if generation is not None:
             payload["generation"] = generation
