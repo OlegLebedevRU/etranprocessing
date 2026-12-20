@@ -12,6 +12,7 @@ import uvicorn
 
 from app.engine import Engine
 from app.main import app
+from tests.hybrid.test_control import Streaming
 from tests.test_ingress_regression import run as regression
 
 
@@ -42,31 +43,13 @@ async def test_live_http_control(monkeypatch):
     admin = FastAPI()
     secret = secrets.token_hex()
     token = secrets.token_hex()
-    mounts = {}
+    streaming = Streaming()
 
     @admin.post("/admin")
     async def janus(req: Request):
         data = await req.json()
         assert data["admin_secret"] == secret and data["plugin"] == "janus.plugin.streaming"
-        q = data["request"]
-        key = q.get("id")
-        action = q["request"]
-        if action == "list":
-            response = {"list": []}
-        elif action == "create":
-            mounts[key] = {
-                "pin": q.get("pin"),
-                "id": key,
-                "media": [{k: q["video" + k] for k in ("port", "rtcpport", "codec", "pt", "fmtp")}],
-            }
-            response = {"streaming": "created"}
-        elif action == "info":
-            response = {"info": mounts[key]} if key in mounts else {"error_code": 455}
-        else:
-            assert action == "destroy"
-            mounts.pop(key)
-            response = {"streaming": "destroyed"}
-        return {"janus": "success", "response": response}
+        return await streaming.handle(data["request"])
 
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
@@ -106,6 +89,8 @@ async def test_live_http_control(monkeypatch):
                     },
                 )
                 assert create.status_code == 201
+                (track,) = streaming.items[17]["media"]
+                assert (track["port"], track["rtcpport"]) == (udp, udp - 1)
                 _, writer = await asyncio.open_connection("127.0.0.1", port)
                 try:
                     writer.write(b"L4RT\x01\0\0\x03tcp\x01\0\0\x03rtp")
@@ -121,4 +106,4 @@ async def test_live_http_control(monkeypatch):
                 finally:
                     writer.close()
                     await writer.wait_closed()
-        assert 17 not in mounts
+        assert 17 not in streaming.items

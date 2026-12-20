@@ -88,7 +88,10 @@ class Streaming:
         self.resume = asyncio.Event()
 
     async def __call__(self, req):
-        q = json.loads(req.content)["request"]
+        result = await self.handle(json.loads(req.content)["request"])
+        return httpx.Response(200, json=result)
+
+    async def handle(self, q):
         op = q["request"]
         key = q.get("id")
         self.calls.append(op)
@@ -98,7 +101,7 @@ class Streaming:
             assert not any(k.startswith(("video", "audio")) for k in q)
             (track,) = q["media"]
             assert track["mid"] == "v" and track["type"] == "video"
-            assert track["rtcpport"] == track["port"] + 1
+            assert track["rtcpport"] != track["port"]
             assert track["codec"] in ("h264", "h265") and track["fmtp"]
             if self.delay:
                 self.entered.set()
@@ -117,7 +120,7 @@ class Streaming:
             assert op == "destroy"
             self.items.pop(key, None)
             res = {"streaming": "destroyed"}
-        return httpx.Response(200, json={"janus": "success", "response": res})
+        return {"janus": "success", "response": res}
 
 
 @pytest_asyncio.fixture
