@@ -24,13 +24,48 @@ describe("camera refresh on an explicit start", () => {
       candidates: [{ candidate_id: selection.physical_camera_mac, mac: selection.physical_camera_mac,
         ip: null, port_verified: true, auth: "verified", native_api: "supported" }] },
   };
+  const ready = (ahead = 0) => ({ device_id: 4623, terminal_online: true, lease_active: false,
+    snapshot: { snapshot_id: "ready", received_at: new Date(Date.now() + ahead).toISOString(), cameras: [verifiedCamera],
+      media_observations: [{ source_id: selection.source_id, actual_track: { codec: "h264" } }] } });
   it("uses a fresh source-scoped media observation from the firmware", async () => {
-    const state = { device_id: 4623, terminal_online: true, lease_active: false,
-      snapshot: { snapshot_id: "ready", received_at: new Date().toISOString(), cameras: [verifiedCamera],
-        media_observations: [{ source_id: selection.source_id, actual_track: { codec: "h264" } }] } };
+    const state = ready();
     vi.spyOn(cameras, "getCamera").mockResolvedValue(state);
     const send = vi.spyOn(cameras, "commandCamera");
     expect(await readCameraForStart(4623, new CameraAttempt(null))).toBe(state);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it.each([142, 2000])("waits for a receipt %i ms ahead without another request", async ahead => {
+    vi.useFakeTimers();
+    const state = ready(ahead);
+    const read = vi.spyOn(cameras, "getCamera").mockResolvedValue(state);
+    const send = vi.spyOn(cameras, "commandCamera");
+    const done = vi.fn();
+    const pending = readCameraForStart(4623, new CameraAttempt(null)).then(done);
+    await vi.advanceTimersByTimeAsync(ahead - 1);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(done).toHaveBeenCalledWith(state);
+    expect(read).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+  });
+  it.each([2001, -28000])("keeps refresh for invalid or expired receipts (%i ms)", async ahead => {
+    vi.useFakeTimers();
+    vi.spyOn(cameras, "getCamera").mockResolvedValue(ready(ahead));
+    const send = vi.spyOn(cameras, "commandCamera").mockRejectedValue(new Error("refresh"));
+    await expect(readCameraForStart(4623, new CameraAttempt(null))).rejects.toThrow("refresh");
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it("cancels the clock wait without dispatch or a pending timer", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(cameras, "getCamera").mockResolvedValue(ready(142));
+    const send = vi.spyOn(cameras, "commandCamera");
+    const attempt = new CameraAttempt(null);
+    const pending = readCameraForStart(4623, attempt);
+    await vi.advanceTimersByTimeAsync(1);
+    attempt.cancel();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(0);
     expect(send).not.toHaveBeenCalled();
   });
   it("reports missing media separately after the device verified the port", async () => {

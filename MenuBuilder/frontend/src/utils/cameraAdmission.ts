@@ -6,7 +6,6 @@ export async function readCameraForStart(device: number, attempt: CameraAttempt)
   const observation = await attempt.wait(getCamera(device, attempt.signal));
   const snapshot = observation.snapshot;
   const received = Date.parse(snapshot?.received_at ?? "");
-  const age = Date.now() - received;
   // IoT media v3 admits observations for at most 30 s, even for a 330 s config gauge.
   const limit = Math.min(snapshot?.freshness_max_age_sec ?? 330, 30);
   const previous = snapshot?.cameras.find(camera => camera.camera_id === "cam:ip000001");
@@ -14,8 +13,21 @@ export async function readCameraForStart(device: number, attempt: CameraAttempt)
   if (selected.length > 1) throw new Error("Выберите одну камеру на port-2");
   if (selected.length === 1 && previous?.discovery?.state === "ready" && !previous.stale &&
       snapshot?.media_observations?.some(item => item.source_id === previous.camera_id && item.actual_track &&
-        (!item.physical_camera_mac || item.physical_camera_mac === selected[0].mac)) &&
-      age >= 0 && age < limit * 1000 - 2000) return observation;
+        (!item.physical_camera_mac || item.physical_camera_mac === selected[0].mac))) {
+    // The browser can lag the gauge receipt clock. Wait within the original
+    // attempt budget, then apply both age bounds even if the tab was suspended.
+    const ahead = received - Date.now();
+    if (ahead > 0 && ahead <= 2000) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await attempt.wait(new Promise<void>(resolve => { timer = setTimeout(resolve, ahead); }));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const age = Date.now() - received;
+    if (age >= 0 && age < limit * 1000 - 2000) return observation;
+  }
   if (observation.lease_active !== false || !observation.terminal_online)
     throw new Error("Для проверки камеры необходим терминал на связи со свободной арендой");
 
