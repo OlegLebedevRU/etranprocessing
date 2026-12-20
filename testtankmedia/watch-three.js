@@ -11,19 +11,23 @@ async (page) => {
   });
   if (!who) throw new Error("Log in as testtankmedia in Platerra before running");
   const ids = [1000014, 1000015, 1000016];
-  const available = async () => page.evaluate(async ids => {
+  const available = async (beforeStart = false) => page.evaluate(async ({ids, beforeStart}) => {
     const devices = await Promise.all(ids.map(async id => {
       const r = await fetch("/api/cameras/" + id);
       if (!r.ok) return false;
       const d = await r.json();
-      return d.device_id === id && d.terminal_online === true && d.lease_active === false;
+      if (d.device_id !== id || d.terminal_online !== true || d.lease_active !== false) return false;
+      if (!beforeStart) return true;
+      // Presence can arrive before gauge 84. Tank only emits periodic snapshots
+      // and cannot answer the portal's on-demand refresh RPC.
+      const snapshot = d.snapshot;
+      const age = Date.now() - Date.parse(snapshot?.received_at);
+      return age >= 0 && age < 15000 && snapshot.media_observations?.some(
+        track => track.source_id === "cam:ip000001" && track.actual_track
+      );
     }));
     return devices.every(Boolean);
-  }, ids);
-  for (let i=0; !await available(); i++) {
-    if (i===10) throw new Error("Offline camera or existing lease");
-    await page.waitForTimeout(1000);
-  }
+  }, {ids, beforeStart});
   const tabs = [];
   const all = async action => {
     const results = await Promise.allSettled(tabs.map(action));
@@ -48,6 +52,11 @@ async (page) => {
       await card.waitFor({timeout:15000});
       if (await t.evaluate(() => location.origin) !== who) throw new Error("Unexpected origin");
     });
+    // Check immediately before selecting the cards, after the three pages load.
+    for (let i=0; !await available(true); i++) {
+      if (i===8) throw new Error("Check camera presence, leases and fresh gauge 84");
+      await page.waitForTimeout(2000);
+    }
     await all(async (t,i) => {
       await t.getByRole("button").filter({hasText:"testtankmedia-0" + (i+1)})
         .filter({hasText:String(ids[i])}).click({timeout:5000});
