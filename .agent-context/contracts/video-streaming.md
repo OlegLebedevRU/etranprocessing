@@ -2,6 +2,8 @@
 
 ## testtankmedia · 2026-12-20
 
+[Приёмка гибридного ingress](../tasks/completed/2026-12-20-tank-hybrid-e2e.md) включает три одновременных потока, повторные старты и замеры в Chrome, на ingress и у отправителей.
+
 [Стенд](../../testtankmedia/README.md) и [результат одновременного просмотра](../tasks/completed/2026-12-20-testtankmedia.md).
 Три main_app с разными SN и сертификатами, ESP32/OpenIPC, gauge84, camera 1.4,
 enrollment 0.5, media v3, L4RTP/1, Chrome. Оба профиля используют одну дорожку

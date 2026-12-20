@@ -2,6 +2,8 @@
 
 ## Hybrid ingress · production · 2026-12-20
 
+Use [Tank](../../testtankmedia/README.md) for synthetic camera regression tests. The [three-camera WebRTC run](../tasks/completed/2026-12-20-tank-hybrid-e2e.md) includes startup timings, decoder counters, ingress delivery and resource samples.
+
 The [implementation](../../l4media/ingress/app/main.py) runs one Python worker
 for session APIs, Redis and Janus. The [native module](../../l4media/ingress/src/engine.c)
 owns TCP framing, RTP, RTCP, connection epochs and monotonic route expiry.
