@@ -22,6 +22,16 @@ describe("media v3 quality policies", () => {
     expect(client.post).toHaveBeenCalledWith("/v1/video/devices/1/session", undefined, { params: { contract_version: 3 } });
   });
 
+  it("backs off only after repeated empty quality reads and lets hints and ACKs through", () => {
+    expect(qualityReadDue(15000, false, false, 1)).toBe(true);
+    expect(qualityReadDue(29999, false, false, 2)).toBe(false);
+    expect(qualityReadDue(30000, false, false, 2)).toBe(true);
+    expect(qualityReadDue(59999, false, false, 3)).toBe(false);
+    expect(qualityReadDue(60000, false, false, 20)).toBe(true);
+    expect(qualityReadDue(5000, true, false, 20)).toBe(true);
+    expect(qualityReadDue(0, false, true, 20)).toBe(true);
+  });
+
   it("coalesces continuous quality reports and still reads after commands and silence", () => {
     let lastRead = 0;
     const reads = [];

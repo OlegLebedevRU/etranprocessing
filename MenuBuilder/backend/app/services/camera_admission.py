@@ -19,8 +19,6 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.config import settings
 from app.services.camera_contract import (
     CAMERA_MEDIA_HEADERS,
-    CAMERA_MEDIA_REVISION,
-    CAMERA_REVISION,
     OBSERVATION_VALIDATORS,
 )
 from app.services.camera_platform import camera_request
@@ -28,12 +26,9 @@ from app.services.camera_video import (
     NativeCameraVideo,
     refuse,
     resolve_camera_codec,
-    server_accepts,
     validate_browser,
 )
 from app.services.video_contract import validate_video
-
-RUNTIME_HEADERS = CAMERA_MEDIA_HEADERS
 
 
 def cipher() -> Fernet:
@@ -160,9 +155,7 @@ class CameraAdmission:
         self.native = NativeCameraVideo(iot, media)
         self.media = media
 
-    async def request(
-        self, terminal, user, action, body=None, *, revision=CAMERA_REVISION
-    ):
+    async def request(self, terminal, user, action, body=None):
         path = f"remote-input/devices/{quote(terminal.sn, safe='')}/camera/admission"
         if action:
             path += f"/{action}"
@@ -174,9 +167,8 @@ class CameraAdmission:
                     terminal.org_id,
                     user,
                     body=body,
-                    headers=CAMERA_MEDIA_HEADERS
-                    if revision == CAMERA_MEDIA_REVISION
-                    else RUNTIME_HEADERS,
+                    headers=CAMERA_MEDIA_HEADERS,
+                    params=None if action else {"include_camera": True},
                 )
         except TimeoutError:
             refuse("camera_admission_unconfirmed", 504)
@@ -189,25 +181,18 @@ class CameraAdmission:
         browser = validate_browser(selection.browser_codecs, int(time.time() * 1000))
         if not settings.camera_native_auto_enabled:
             refuse("camera_native_auto_not_negotiated")
-        revision = CAMERA_MEDIA_REVISION
-        view = await self.native.inventory(terminal.sn, terminal.org_id, user, revision)
+        view = await self.native.inventory(terminal.sn, terminal.org_id, user)
         camera = physical_camera(
             view, selection.physical_camera_mac, selection.discovery_generation
         )
         if camera.get("camera_id") != selection.source_id:
             refuse("camera_source_mismatch")
-        if revision == CAMERA_MEDIA_REVISION:
-            camera = observed_camera(view, camera)
-        server = validate_video(
-            "media_capabilities",
-            await self.media.video_v2("capabilities"),
-        )
+        camera = observed_camera(view, camera)
+        server = await self.media.video_v2("capabilities")
         codec, reason = resolve_camera_codec(
-            selection.codec_policy, camera, server, browser, revision
+            selection.codec_policy, camera, server, browser
         )
-        if camera["actual_track"]["codec"] != codec or not server_accepts(
-            server, camera["actual_track"], revision
-        ):
+        if camera["actual_track"]["codec"] != codec:
             # Changing camera configuration would require a separate authorized
             # operation. Never acquire a stream lease merely to probe a format.
             refuse("camera_actual_format_unsupported")
@@ -218,9 +203,7 @@ class CameraAdmission:
                 "descriptor_revision": str(uuid4()),
                 "source_type": "camera",
                 "source_id": selection.source_id,
-                "geometry_generation": camera["geometry_generation"]
-                if revision == CAMERA_MEDIA_REVISION
-                else max(1, selection.discovery_generation),
+                "geometry_generation": camera["geometry_generation"],
                 "profile_id": selection.profile_id,
                 "tracks": [copy.deepcopy(camera["actual_track"])],
             },
@@ -238,7 +221,6 @@ class CameraAdmission:
                 "descriptor": descriptor,
                 "physical_camera_mac": selection.physical_camera_mac,
             },
-            revision=revision,
         )
         if time.time() >= deadline:
             refuse("camera_preparation_expired")
@@ -266,44 +248,39 @@ class CameraAdmission:
             )
         }
 
-    async def check(self, value, terminal, user):
-        revision = CAMERA_MEDIA_REVISION
+    @staticmethod
+    def check(value, view):
+        camera = observed_camera(
+            view, physical_camera(view, value["mac"], value["generation"])
+        )
         if (
-            revision == CAMERA_MEDIA_REVISION
-            and not settings.camera_native_auto_enabled
-        ):
-            refuse("camera_native_auto_not_negotiated")
-        view = await self.native.inventory(terminal.sn, terminal.org_id, user, revision)
-        camera = physical_camera(view, value["mac"], value["generation"])
-        if revision == CAMERA_MEDIA_REVISION:
-            camera = observed_camera(view, camera)
-            if (
-                camera["geometry_generation"]
-                != value["descriptor"]["geometry_generation"]
-            ):
-                refuse("camera_descriptor_changed")
-        if (
-            camera.get("actual_track") != value["descriptor"]["tracks"][0]
+            camera["geometry_generation"] != value["descriptor"]["geometry_generation"]
+            or camera.get("actual_track") != value["descriptor"]["tracks"][0]
             or camera.get("camera_id") != value["descriptor"]["source_id"]
             or {"profile_id": value["descriptor"]["profile_id"]}
             not in camera["quality_options"]
         ):
             refuse("camera_descriptor_changed")
 
-    async def enrollment(self, terminal, user, ticket):
+    async def _status(self, terminal, user, ticket):
         value = unseal(ticket, terminal, user, "prepared")
-        await self.check(value, terminal, user)
-        response = await self.request(
-            terminal, user, "", revision=CAMERA_MEDIA_REVISION
+        if not settings.camera_native_auto_enabled:
+            refuse("camera_native_auto_not_negotiated")
+        state = await self.request(terminal, user, "")
+        # app1 already checks a fresh gauge for this exact enrollment read.
+        self.check(
+            value, self.native.validate_inventory(state.pop("camera_view", None))
         )
-        unseal(ticket, terminal, user, "prepared")
-        return {"enrolled": response.get("enrolled") is True}
+        if time.time() >= value["deadline"]:
+            refuse("camera_preparation_expired")
+        return value, state
+
+    async def enrollment(self, terminal, user, ticket):
+        _, state = await self._status(terminal, user, ticket)
+        return {"enrolled": state.get("enrolled") is True}
 
     async def readiness(self, terminal, user, ticket):
-        value = unseal(ticket, terminal, user, "prepared")
-        await self.check(value, terminal, user)
-        state = await self.request(terminal, user, "", revision=CAMERA_MEDIA_REVISION)
-        unseal(ticket, terminal, user, "prepared")
+        value, state = await self._status(terminal, user, ticket)
         if state.get("enrolled") is not True:
             refuse("camera_not_enrolled")
         # Original readiness budget includes HTTP transit; never restart it on receipt.
@@ -312,7 +289,6 @@ class CameraAdmission:
             terminal,
             user,
             "readiness",
-            revision=CAMERA_MEDIA_REVISION,
         )
         try:
             parsed_nonce = UUID(query["readiness_nonce"])
@@ -326,7 +302,7 @@ class CameraAdmission:
         if (
             query.get("type") != "camera_readiness_query"
             or query.get("camera_admission_revision")
-            != RUNTIME_HEADERS["X-L4-Camera-Admission"]
+            != CAMERA_MEDIA_HEADERS["X-L4-Camera-Admission"]
             or query.get("sn") != terminal.sn
             or query.get("issuer_epoch") != state.get("epoch")
             or not state.get("boot")

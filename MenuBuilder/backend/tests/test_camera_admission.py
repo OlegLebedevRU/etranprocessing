@@ -11,7 +11,8 @@ from fastapi import HTTPException
 from test_camera_video import context  # noqa: F401
 
 from app.config import settings
-from app.services.camera_admission import RUNTIME_HEADERS, CameraAdmission, seal, unseal
+from app.services.camera_admission import CameraAdmission, seal, unseal
+from app.services.camera_contract import CAMERA_MEDIA_HEADERS
 
 
 @pytest.fixture
@@ -51,11 +52,14 @@ def admission(context, monkeypatch):  # noqa: F811
     calls = []
     boot, epoch = str(uuid4()), str(uuid4())
 
-    async def request(method, path, org_id, user, *, body=None, headers=None):
-        assert headers == RUNTIME_HEADERS
+    async def request(
+        method, path, org_id, user, *, body=None, headers=None, params=None
+    ):
+        assert headers == CAMERA_MEDIA_HEADERS
         assert org_id == args["terminal"].org_id and user == args["user"]
         calls.append(path.rsplit("/", 1)[-1])
         if path.endswith("/prepare"):
+            assert body is not None
             assert set(body) == {"descriptor", "physical_camera_mac"}
             configured.update(body)
             return {"configured": True}
@@ -64,7 +68,9 @@ def admission(context, monkeypatch):  # noqa: F811
             desc = configured["descriptor"]
             return {
                 "type": "camera_readiness_query",
-                "camera_admission_revision": RUNTIME_HEADERS["X-L4-Camera-Admission"],
+                "camera_admission_revision": CAMERA_MEDIA_HEADERS[
+                    "X-L4-Camera-Admission"
+                ],
                 "sn": args["terminal"].sn,
                 "issuer_epoch": epoch,
                 "readiness_nonce": str(uuid4()),
@@ -79,7 +85,13 @@ def admission(context, monkeypatch):  # noqa: F811
                     ).hexdigest(),
                 },
             }
-        return {"enrolled": True, "boot": boot, "epoch": epoch}
+        assert params == {"include_camera": True}
+        return {
+            "enrolled": True,
+            "boot": boot,
+            "epoch": epoch,
+            "camera_view": native.iot.inventory(),
+        }
 
     mock = AsyncMock(side_effect=request)
     monkeypatch.setattr("app.services.camera_admission.camera_request", mock)
@@ -107,6 +119,12 @@ async def test_prepare_enrollment_readiness_before_lease_media_start(admission):
         for owner, action, kwargs in trace
         if owner == "iot" and action == "start"
     )
+    assert [action for owner, action, _ in trace if owner == "iot"] == [
+        "inventory",
+        "inventory",
+        "lease",
+        "start",
+    ]
     assert start["camera_readiness"]
     assert result["actual_descriptor"] is None
     assert [action for _, action, _ in trace].count(
@@ -198,6 +216,7 @@ async def test_ambiguous_mutation_never_replayed(admission, stage):
         if stage == "prepare":
             await service.prepare(args["terminal"], args["user"], selection)
         else:
+            assert prepared is not None
             await service.readiness(args["terminal"], args["user"], prepared["ticket"])
     assert sum(c.args[1].endswith("/" + stage) for c in mock.call_args_list) == 1
 
@@ -329,3 +348,31 @@ def test_descriptor_hash_uses_integer_domain_canonicalization():
     for invalid in [1.5, float("inf"), 9007199254740992]:
         with pytest.raises(HTTPException):
             descriptor_sha256({"geometry_generation": invalid})
+
+
+@pytest.mark.anyio
+async def test_missing_start_context_never_creates_media(admission):
+    service, args, *_ = admission
+    ready = await ready_ticket(admission)
+    original = service.native.iot.remote_video_v2.side_effect
+
+    async def missing(sn, action, **kwargs):
+        value = await original(sn, action, **kwargs)
+        if action == "lease":
+            value.pop("video_state")
+        return value
+
+    service.native.iot.remote_video_v2.side_effect = missing
+    with pytest.raises(HTTPException, match="camera_start_context_missing"):
+        await service.native.start(**args, admission_ticket=ready["ticket"])
+    assert not any(c.args[0] == "start" for c in service.media.video_v2.await_args_list)
+
+
+@pytest.mark.anyio
+async def test_enrollment_rejects_replaced_camera_without_another_inventory(admission):
+    service, args, camera, selection, _, _, trace = admission
+    prepared = await service.prepare(args["terminal"], args["user"], selection)
+    camera["discovery"]["generation"] += 1
+    with pytest.raises(HTTPException, match="camera_physical_binding_unverified"):
+        await service.enrollment(args["terminal"], args["user"], prepared["ticket"])
+    assert sum(action == "inventory" for _, action, _ in trace) == 1

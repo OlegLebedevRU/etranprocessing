@@ -610,6 +610,7 @@ class IotPlatformClient:
         user: dict[str, Any] | None = None,
         camera_contract: bool | str = False,
         camera_readiness: str | None = None,
+        include_video: bool = False,
         quality_writer_key: str | None = None,
     ) -> dict[str, Any]:
         """Explicit v2 adapter; no retry against a legacy endpoint on refusal."""
@@ -658,6 +659,8 @@ class IotPlatformClient:
                     )
                 elif action in ("state", "lease") and lease_id:
                     suffix = "video-state" if action == "state" else "video-lease"
+                    if action == "lease" and include_video:
+                        suffix += "?include_video=true"
                     response = await client.get(
                         f"{prefix}/lease/{quote(lease_id, safe='')}/{suffix}",
                         headers=headers,

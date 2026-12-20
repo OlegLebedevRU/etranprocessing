@@ -189,7 +189,8 @@ async def test_running_record_from_a_different_attempt_is_not_reused(
     original = service.native.iot.remote_video_v2.side_effect
 
     async def current(sn, action, **kwargs):
-        return previous if action == "state" else await original(sn, action, **kwargs)
+        value = await original(sn, action, **kwargs)
+        return dict(value, video_state=previous) if action == "lease" else value
 
     service.native.iot.remote_video_v2.side_effect = current
     before = len(service.media.video_v2.await_args_list)

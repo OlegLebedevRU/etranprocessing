@@ -113,34 +113,37 @@ def context(monkeypatch):
     }
     trace = []
 
+    def inventory():
+        return {
+            "camera_contract_revision": "siplite-camera/1.4.0",
+            "media_clock_id": lease["media_clock_id"],
+            "contract_version": 3,
+            "media_contract_revision": "l4-media/3.0.0",
+            "camera_capabilities": caps,
+            "camera_observation": {
+                "camera_contract_revision": "siplite-camera/1.4.0",
+                "media_contract_revision": "l4-media/3.0.0",
+                "cadence_revision": "camera-cadence/0.3.0-proposed",
+                "source_id": camera["camera_id"],
+                "geometry_generation": camera["geometry_generation"],
+                "actual_track": camera["actual_track"],
+                "capabilities": caps,
+            },
+            "main_app_online": True,
+            "fresh": True,
+            "camera": camera,
+            "producer_adapter": {"ready": True},
+        }
+
     async def iot(sn, action, **kwargs):
         trace.append(("iot", action, kwargs))
         assert kwargs["camera_contract"] == "siplite-camera/1.4.0"
         if action == "lease":
-            return lease
-        if action == "state":
-            raise HTTPException(404)
+            return (
+                dict(lease, video_state=None) if kwargs.get("include_video") else lease
+            )
         if action == "inventory":
-            return {
-                "camera_contract_revision": "siplite-camera/1.4.0",
-                "media_clock_id": lease["media_clock_id"],
-                "contract_version": 3,
-                "media_contract_revision": "l4-media/3.0.0",
-                "camera_capabilities": caps,
-                "camera_observation": {
-                    "camera_contract_revision": "siplite-camera/1.4.0",
-                    "media_contract_revision": "l4-media/3.0.0",
-                    "cadence_revision": "camera-cadence/0.3.0-proposed",
-                    "source_id": camera["camera_id"],
-                    "geometry_generation": camera["geometry_generation"],
-                    "actual_track": camera["actual_track"],
-                    "capabilities": caps,
-                },
-                "main_app_online": True,
-                "fresh": True,
-                "camera": camera,
-                "producer_adapter": {"ready": True},
-            }
+            return inventory()
         if action == "start":
             value = kwargs["payload"]
             return {
@@ -171,6 +174,7 @@ def context(monkeypatch):
         if action == "capabilities":
             return server
         if action == "start":
+            assert payload is not None
             response = fixture("media_response", BASE)
             response.update(
                 {
@@ -192,7 +196,9 @@ def context(monkeypatch):
         return {}
 
     service = NativeCameraVideo(
-        SimpleNamespace(remote_video_v2=AsyncMock(side_effect=iot)),
+        SimpleNamespace(
+            remote_video_v2=AsyncMock(side_effect=iot), inventory=inventory
+        ),
         SimpleNamespace(video_v2=AsyncMock(side_effect=media)),
     )
     now = int(time.time() * 1000)
@@ -253,7 +259,7 @@ def test_auto_prefers_hevc_but_never_treats_unknown_as_incompatibility(context):
     unknown = args["browser"].model_copy(update={"h265": None})
     with pytest.raises(HTTPException) as error:
         resolve_camera_codec("auto", camera, server, unknown)
-    assert error.value.detail["code"] == "camera_capability_chain_unknown"
+    assert error.value.detail == {"code": "camera_capability_chain_unknown"}
     unsupported = args["browser"].model_copy(update={"h265": False})
     assert resolve_camera_codec("auto", camera, server, unsupported)[0] == "h264"
     with pytest.raises(HTTPException):
@@ -287,6 +293,7 @@ async def test_native_order_and_ack_is_not_ready(context):
     assert actions.index(("media", "start")) < actions.index(("iot", "start"))
     assert result["descriptor"]["tracks"][0]["level_id"] == 123
     stop = make_stop_command("fixture", args["lease_id"], {"agent": {"stream": result}})
+    assert stop is not None
     assert stop["stream_instance_id"] == result["stream_instance_id"]
     assert stop["contract_version"] == 3 and "agent_instance_id" not in stop
 
@@ -308,6 +315,7 @@ async def test_unconfirmed_producer_compensates_only_the_created_epoch(context):
         await service.start(**ready_start_args(args, camera))
     request = next(item[2] for item in trace if item[:2] == ("media", "start"))
     stop = next(item[2] for item in trace if item[:2] == ("media", "stop"))
+    assert stop is not None
     assert stop["stream_instance_id"] == request["publisher"]["stream_instance_id"]
 
 

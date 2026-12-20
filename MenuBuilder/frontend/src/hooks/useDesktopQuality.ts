@@ -14,8 +14,9 @@ export interface DesktopQualitySession {
 }
 
 // Reports can arrive every second. An acknowledged command needs its own immediate read.
-export function qualityReadDue(age: number, hinted: boolean, afterCommand: boolean) {
-  return afterCommand || age >= 15000 || (hinted && age >= 5000);
+export function qualityReadDue(age: number, hinted: boolean, afterCommand: boolean, misses = 0) {
+  // A silent source gets probes after 15, 30 and then 60 s. Push and commands take priority.
+  return afterCommand || age >= (hinted ? 5000 : misses < 2 ? 15000 : misses === 2 ? 30000 : 60000);
 }
 
 export function useDesktopQuality(session: DesktopQualitySession | null,
@@ -34,10 +35,11 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
     let readAfterCommand = false;
     let readRetryAt = 0;
     const off = onChange(device, ["quality"], () => { revision++; });
-    let latest = 0;
+    let latest = 0, misses = 0;
     const unsubscribe = onQuality((id, epoch, at, value) => {
       if (id !== device || epoch !== stream || at <= latest) return;
       latest = at;
+      misses = 0;
       cached = value;
       observed = revision;
       readAt = performance.now();
@@ -48,12 +50,14 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
       try {
         const age = performance.now() - readAt;
         if (performance.now() < readRetryAt) return;
-        if (!cached || qualityReadDue(age, observed !== revision, readAfterCommand)) {
+        if (!cached || qualityReadDue(age, observed !== revision, readAfterCommand, misses)) {
           const before = revision;
           readRetryAt = performance.now() + 5000;
           const start = latest;
           const snapshot = await getRuntimeQuality(device, stream, abort.signal);
-          if (start === latest) {
+          if (!abort.signal.aborted && start === latest) {
+            misses = snapshot.available ? 0 : misses + 1;
+            setQuality(snapshot);
             cached = snapshot;
             observed = before;
             readAt = performance.now();
@@ -63,7 +67,6 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
         }
         const value = cached;
         if (abort.signal.aborted || !value) return;
-        setQuality(value);
         if (writer) {
           // A camera starts read-only. The original initiator explicitly grants
           // source adaptation using the same quality command and native target;
@@ -75,8 +78,8 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
               writerKey!, abort.signal, undefined, value.quality_revision);
             return;
           }
-          const stats = await readStats();
-          if (abort.signal.aborted) return;
+          const stats = value.available ? await readStats() : null;
+          if (abort.signal.aborted || value !== cached) return;
           const target = policy.observeTarget(value, stats, performance.now());
           if (target !== null) { readAfterCommand = true; await setRuntimeQuality(device, lease!, stream, target.kbps,
             writerKey!, abort.signal, target.rasterStep, value.quality_revision); }

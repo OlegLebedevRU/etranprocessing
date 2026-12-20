@@ -70,25 +70,16 @@ def validate_browser(browser: BrowserCodecs | None, now_ms: int) -> BrowserCodec
     return browser
 
 
-def server_accepts(
-    server: dict, track: dict, revision: str = CAMERA_MEDIA_REVISION
-) -> bool:
-    from app.services.video_contract import VALIDATORS
-
+def _accepts_track(server: dict, track: dict) -> bool:
+    # Called only after validating the track and server in resolve_camera_codec.
     return (
-        revision == CAMERA_MEDIA_REVISION
-        and VALIDATORS["media_capabilities"].is_valid(server)
-        and VALIDATORS["track"].is_valid(track)
-        and server["dependencies_ready"] is True
-        and track["codec"] in server["codecs"]
-        and (track["codec"] != "h265" or server["hevc_runtime_verified"] is True)
-        and any(
-            all(
-                track[k] == fmt[k]
-                for k in ("codec", "codec_profile", "packetization", "clock_rate")
-            )
-            for fmt in server["formats"]
+        track["codec"] != "h265" or server["hevc_runtime_verified"] is True
+    ) and any(
+        all(
+            track[k] == fmt[k]
+            for k in ("codec", "codec_profile", "packetization", "clock_rate")
         )
+        for fmt in server["formats"]
     )
 
 
@@ -97,7 +88,6 @@ def resolve_camera_codec(
     camera: dict,
     server: dict,
     browser: BrowserCodecs,
-    revision: str = CAMERA_MEDIA_REVISION,
 ) -> tuple[str, str]:
     from app.services.video_contract import VALIDATORS
 
@@ -107,8 +97,7 @@ def resolve_camera_codec(
     if not isinstance(track, dict) or not VALIDATORS["track"].is_valid(track):
         refuse("camera_actual_track_unknown")
     if (
-        revision != CAMERA_MEDIA_REVISION
-        or not VALIDATORS["media_capabilities"].is_valid(server)
+        not VALIDATORS["media_capabilities"].is_valid(server)
         or server.get("dependencies_ready") is not True
     ):
         refuse("camera_server_unavailable")
@@ -127,7 +116,7 @@ def resolve_camera_codec(
             or codec not in server["codecs"]
         ):
             return "unsupported"
-        if track["codec"] == codec and not server_accepts(server, track, revision):
+        if track["codec"] == codec and not _accepts_track(server, track):
             return "unsupported"
         return "ready"
 
@@ -151,14 +140,22 @@ class NativeCameraVideo:
     def __init__(self, iot, media):
         self.iot, self.media = iot, media
 
-    async def inventory(self, sn, org_id, user, revision=CAMERA_MEDIA_REVISION):
-        if revision != CAMERA_MEDIA_REVISION:
-            refuse("camera_contract_not_negotiated")
-        value = await self.iot.remote_video_v2(
-            sn, "inventory", org_id=org_id, user=user, camera_contract=revision
+    async def inventory(self, sn, org_id, user):
+        return self.validate_inventory(
+            await self.iot.remote_video_v2(
+                sn,
+                "inventory",
+                org_id=org_id,
+                user=user,
+                camera_contract=CAMERA_MEDIA_REVISION,
+            )
         )
+
+    @staticmethod
+    def validate_inventory(value):
         if (
-            value.get("camera_contract_revision") != revision
+            not isinstance(value, dict)
+            or value.get("camera_contract_revision") != CAMERA_MEDIA_REVISION
             or value.get("contract_version") != 3
             or value.get("media_contract_revision") != MEDIA_REVISION
         ):
@@ -209,11 +206,14 @@ class NativeCameraVideo:
             or admission["policy"] != policy
         ):
             refuse("camera_preparation_selection_changed")
-        await CameraAdmission(self.iot, self.media).check(admission, terminal, user)
+        CameraAdmission.check(
+            admission, await self.inventory(terminal.sn, terminal.org_id, user)
+        )
         lease_query_at = time.monotonic_ns()
         authority = await self.iot.remote_video_v2(
             terminal.sn,
             "lease",
+            include_video=True,
             lease_id=lease_id,
             org_id=terminal.org_id,
             user=user,
@@ -227,23 +227,15 @@ class NativeCameraVideo:
             user=user,
             roundtrip_ms=roundtrip_ms,
         )
-        if authority.get("scope") != "stream" or authority.get("sn") != terminal.sn:
+        # An absent field means the provider cannot confirm whether START is a retry.
+        if "video_state" not in authority:
+            refuse("camera_start_context_missing", 502)
+        raw = authority["video_state"]
+        previous = validate_iot_state(raw) if raw is not None else None
+        if previous and (
+            previous["sn"] != terminal.sn or previous["lease_id"] != lease_id
+        ):
             refuse("camera_lease_mismatch")
-        try:
-            previous = validate_iot_state(
-                await self.iot.remote_video_v2(
-                    terminal.sn,
-                    "state",
-                    lease_id=lease_id,
-                    org_id=terminal.org_id,
-                    user=user,
-                    camera_contract=CAMERA_MEDIA_REVISION,
-                )
-            )
-        except HTTPException as error:
-            if error.status_code != 404:
-                raise
-            previous = None
         if previous and previous["state"] in ("starting", "running"):
             if (
                 previous["descriptor"] != descriptor
