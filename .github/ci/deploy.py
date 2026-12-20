@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from components import DEPLOY_COMPONENTS, REGISTRY
@@ -347,6 +348,76 @@ def deploy_frontend(image, revision):
     )
 
 
+ROTATING = {
+    "app1",
+    "l4mcp",
+    "l4media-ingress",
+    "menubuilder-backend",
+    "menubuilder-frontend",
+    "processingbackend",
+}
+
+
+def rotation_candidates(component, rows, protected, cutoff):
+    """Only unaliased registry digests. Keep the two newest builds even after rollback."""
+    prefix = f"{REGISTRY}/{component}@"
+    builds = {}
+    for line in rows:
+        digest, created, tags, refs = line.split("|")
+        image = prefix + digest
+        if (
+            re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+            and json.loads(refs) == [image]
+            and set(json.loads(tags) or []) <= {image}
+        ):
+            builds[image] = datetime.fromisoformat(created)
+    newest = sorted(builds, key=builds.__getitem__, reverse=True)
+    return [ref for ref in newest[2:] if ref not in protected and builds[ref] < cutoff]
+
+
+def image_plan(component):
+    if component not in ROTATING:
+        return []
+    release = json.loads((STATE / f"{component}-release.json").read_text())
+    protected = {release["image"], release.get("previous")}
+    prior = STATE / f"{component}-previous.json"
+    if component != "menubuilder-frontend":
+        for service in json.loads(prior.read_text())["services"].values():
+            protected.add(service.get("image"))
+    protected.update(
+        run(*compose_command(component), "config", "--images", capture=True).splitlines()
+    )
+    containers = docker("ps", "-aq", "--no-trunc", capture=True).splitlines()
+    if not containers:
+        return []
+    used = docker("inspect", "--format", "{{.Image}}", *containers, capture=True)
+    repo = f"{REGISTRY}/{component}"
+    protected.update(f"{repo}@{digest}" for digest in used.splitlines())
+    ids = set(docker("image", "ls", "-aq", "--no-trunc", repo, capture=True).splitlines())
+    if len(ids) <= 2:
+        return []
+    rows = docker(
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}|{{.Created}}|{{json .RepoTags}}|{{json .RepoDigests}}",
+        *ids,
+        capture=True,
+    )
+    return rotation_candidates(
+        component, rows.splitlines(), protected, datetime.now(UTC) - timedelta(days=7)
+    )
+
+
+def rotate_images(component):
+    # The release is already verified. A maintenance failure must not roll it back.
+    try:
+        for ref in image_plan(component):
+            docker("image", "rm", "--no-prune", ref)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        print(f"WARNING: image retention interrupted for {component} ({type(error).__name__})")
+
+
 def preflight():
     # The public address is NATed; SSH pins the host key and public destination.
     if run("hostname", capture=True) != "etranprocessing":
@@ -388,14 +459,19 @@ def main():
         )
         if revision != args.revision:
             raise RuntimeError("Image revision label does not match the workflow commit")
+        record = {"revision": args.revision, "image": image}
+        path = STATE / (args.component + "-release.json")
+        if args.component in ROTATING and path.exists():
+            old = json.loads(path.read_text())
+            previous = old["image"] if old["image"] != image else old.get("previous")
+            if previous:
+                record["previous"] = previous
         if args.component == "menubuilder-frontend":
             deploy_frontend(image, args.revision)
         else:
             deploy_service(args.component, image, args.revision)
-        atomic_json(
-            STATE / (args.component + "-release.json"),
-            {"revision": args.revision, "image": image},
-        )
+        atomic_json(path, record)
+        rotate_images(args.component)
 
 
 if __name__ == "__main__":

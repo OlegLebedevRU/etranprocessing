@@ -1,5 +1,29 @@
 # Бета CI/CD: Git → выделенный builder → registry → production
 
+## Хранение образов и журналов на production
+
+После успешной проверки и записи выпуска `.github/ci/deploy.py` под блокировкой
+деплоя очищает локальные образы только выпущенного компонента. Список
+`ROTATING` охватывает app1, l4mcp, l4media-ingress, ProcessingBackend и обе
+части MenuBuilder. Сохраняются две новейшие сборки, образы моложе семи суток,
+текущий и предыдущий выпуск, ссылки Compose и всех контейнеров, включая остановленные.
+У frontend предыдущая версия хранится в поле `previous` записи выпуска.
+Дополнительные теги и ссылки, включая rollback, исключают образ из очистки.
+Удаление идёт по одному локальному digest с `--no-prune` без force.
+Registry и тома не затрагиваются. Предупреждение `image retention interrupted`
+требует проверки состояния Docker и записей выпуска. Проверенный выпуск остаётся активным.
+
+Для просмотра плана на production из каталога доставленного deployer выполните
+`python3 -B -c "import deploy as d; d.preflight(); print({c: len(d.image_plan(c)) for c in sorted(d.ROTATING)})"`.
+Перед ручным удалением повторно проверьте список под общей блокировкой `deploy.lock`.
+
+Политика journald задана в [80-etran-retention.conf](../deploy/production/80-etran-retention.conf).
+Доставьте файл из проверенного коммита, установите с правами root 0644 в
+`/etc/systemd/journald.conf.d/`, проверьте `systemd-analyze cat-config systemd/journald.conf`
+и перезапустите `systemd-journald`. Лимиты составляют 512 МиБ и 14 дней.
+Архивы могут удаляться раньше при достижении лимита места. Проверьте
+`journalctl --disk-usage`. Файловые логи приложений хранятся отдельно.
+
 ## Статус
 
 ### Выпуск подписок L4Desk (2026-10-03 UTC)
