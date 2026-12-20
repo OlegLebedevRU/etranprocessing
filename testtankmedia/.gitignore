@@ -1,0 +1,12 @@
+*.h264
+*.jsonl
+*.whl
+inventory
+identity/
+.venv/
+vendor/
+__pycache__/
+runs/
+camera-host
+SHA256SUMS
+.running

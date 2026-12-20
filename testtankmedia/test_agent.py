@@ -1,0 +1,171 @@
+import json
+import struct
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import control as ctl
+import pytest
+from agent import Agent, unique
+from media import MTU, PT, Packetizer, payloads
+
+
+def test_reassembly():
+    nal = b"\x65" + bytes(range(256)) * 20
+    parts = list(payloads(nal))
+    assert all(len(p) <= MTU and p[0] == 0x7C for p in parts)
+    assert parts[0][1] == 0x85 and parts[-1][1] == 0x45
+    assert b"".join(p[2:] for p in parts) == nal[1:]
+    sender = Packetizer()
+    sender.seq = 65535
+    sender.timestamp = 4294967295
+    block = sender.frame([b"\x67abcd", nal])
+    for n in range(1 + len(parts)):
+        kind, flag, size, v, pt, seq, ts, _ = struct.unpack_from("!BBHBBHII", block)
+        assert (kind, flag, v, pt & 127, seq, ts) == (
+            1,
+            0,
+            128,
+            PT,
+            (65535 + n) % 65536,
+            4294967295,
+        )
+        assert bool(pt & 128) == (n == len(parts))
+        block = block[4 + size :]
+    assert not block and sender.timestamp == 4499
+
+
+def test_topics():
+    with pytest.raises(ValueError):
+        json.loads('{"a":1,"a":2}', object_pairs_hook=unique)
+    a = Agent.__new__(Agent)
+    a.index = 1
+    a.arm = True
+    a.done = False
+    a.subscribed = True
+    a.sn = "test"
+    a.camera = Mock()
+    p = SimpleNamespace(
+        qos=1,
+        retain=False,
+        payload=b"{}",
+        topic="srv/test/ctl",
+        properties=SimpleNamespace(CorrelationData=ctl.uid().encode()),
+    )
+    for patch in (
+        dict(retain=True),
+        dict(qos=0),
+        dict(topic="srv/other/ctl"),
+        dict(payload=b"0" * 4097),
+    ):
+        a.message(None, None, SimpleNamespace(**(vars(p) | patch)))
+    a.arm = False
+    a.message(None, None, p)
+    a.camera.receive.assert_not_called()
+
+
+def test_access():
+    a = ctl.Camera(1, "test")
+    hello = a.hello(100)
+    eid = hello["enrollment_id"]
+    d = dict(
+        contract_version=3,
+        descriptor_revision=ctl.uid(),
+        source_type="camera",
+        source_id=ctl.SOURCE,
+        geometry_generation=1,
+        profile_id="default",
+        tracks=[ctl.TRACK],
+    )
+    b = dict(
+        boot_id=a.boot,
+        source_id=ctl.SOURCE,
+        physical_camera_mac=ctl.mac(1),
+        path_generation="port2/1/1",
+        codec="h264",
+        descriptor_sha256=ctl.digest(d),
+    )
+    offer = dict(
+        type="camera_enrollment_offer",
+        revision=ctl.ENR,
+        boot_id=a.boot,
+        sn="test",
+        enrollment_id=eid,
+        ctl_revision=ctl.CTL,
+        camera_contract_revision=ctl.CAM,
+        cadence_revision=ctl.CAD,
+        media_contract_revision=ctl.MEDIA,
+        issuer_generation=1,
+        issuer_epoch=ctl.uid(),
+        server_challenge=ctl.uid(),
+        admission_floor=0,
+        binding=b,
+        binding_hash=ctl.digest(b),
+        descriptor=d,
+    )
+    with pytest.raises(ValueError):
+        a.receive(dict(offer, binding_hash="0" * 64), eid.encode(), 101)
+    proof = a.receive(offer, eid.encode(), 102)
+    assert proof
+    a.receive(dict(proof, type="camera_enrollment_commit"), eid.encode(), 103)
+    q: dict = dict(
+        type="camera_readiness_query",
+        v=1,
+        sn="test",
+        issuer_epoch=offer["issuer_epoch"],
+        camera_admission_revision=ctl.CTL,
+        binding=b,
+        admission_seq=1,
+        readiness_nonce=ctl.uid(),
+        issued_at_ms=50000,
+        expires_at_ms=55000,
+    )
+    cmd: dict = dict(
+        q,
+        type="stream_start",
+        command_id=ctl.uid(),
+        command_seq=1,
+        lease_id=ctl.uid(),
+        stream_instance_id=ctl.uid(),
+        profile="default",
+        mode="usb-camera",
+        source_id=ctl.SOURCE,
+        expires_at_ms=110000,
+    )
+    cid = cmd["command_id"].encode()
+    nonce = q["readiness_nonce"].encode()
+    with pytest.raises(ValueError):
+        a.receive(cmd, cid, 150)
+    a.receive(q, nonce, 200)
+    for wrong in (
+        dict(sn="other"),
+        dict(issuer_epoch=ctl.uid()),
+        dict(readiness_nonce=ctl.uid()),
+        dict(binding=dict(b, codec="h265")),
+        dict(expires_at_ms=120000),
+    ):
+        with pytest.raises(ValueError):
+            a.receive(cmd | wrong, cid, 201)
+    ack = a.receive(cmd, cid, 300)
+    assert a.receive(cmd, cid, 350) == ack and a.deadline == 60200
+    renew: dict = dict(
+        cmd,
+        type="lease_renew",
+        command_seq=2,
+        command_id=ctl.uid(),
+        ttl_sec=60,
+        issued_at_ms=70000,
+        expires_at_ms=130000,
+    )
+    for field in ("profile", "mode", "source_id"):
+        renew.pop(field)
+    rid = renew["command_id"].encode()
+    with pytest.raises(ValueError):
+        a.receive(dict(renew, lease_id=ctl.uid()), rid, 20300)
+    a.receive(renew, rid, 20300)
+    assert a.deadline == 80200
+    a.expire(80200)
+    assert not a.active
+    with pytest.raises(ValueError):
+        a.receive(cmd, cid, 80201)
+    with pytest.raises(ValueError):
+        a.receive(q, nonce, 80202)

@@ -1,0 +1,13 @@
+[project]
+name = "testtankmedia"
+version = "0.1.0"
+requires-python = "==3.14.*"
+dependencies = ["paho-mqtt==2.1.0"]
+
+[dependency-groups]
+dev = ["ruff", "pyright", "pytest"]
+
+[tool.pyright]
+pythonPlatform = "Linux"
+venvPath = "."
+venv = ".venv"

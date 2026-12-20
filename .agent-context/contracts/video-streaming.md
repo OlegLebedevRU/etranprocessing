@@ -1,5 +1,16 @@
 # Video streaming: control, media, signaling
 
+## testtankmedia · 2026-12-20
+
+[Стенд](../../testtankmedia/README.md) и [результат одновременного просмотра](../tasks/completed/2026-12-20-testtankmedia.md).
+Три main_app с разными SN и сертификатами, ESP32/OpenIPC, gauge84, camera 1.4,
+enrollment 0.5, media v3, L4RTP/1, Chrome. Оба профиля используют одну дорожку
+H.264. Процессы запускаются на ограниченное время по команде владельца.
+Для [управления сеансами](../tasks/completed/2026-12-20-tank-cli.md) доступны
+`tank start`, `tank status`, `tank wait streaming` и `tank stop`. Готовность MQTT,
+выходной RTP и декодирование в браузере проверяются раздельно.
+Проверка синтетического сигнала не подтверждает работу физических камер или HEVC.
+
 ## Desktop runtime quality — frontend deployed, native1.13.55 published — 2026-10-27
 
 Modern desktop producer is l4desk -> native l4capture -> leo4proxy -> media ingress/Janus -> browser. Only the original initiating browser chooses runtime bitrate/raster through the existing writer-key/org/user/lease/epoch/generation-bound API; proxy feedback is measurement only. Optional raster commands/status do not replace old IPC layouts or make legacy H264 agents implement adaptation. Full source geometry remains the immutable input-coordinate snapshot; live coded geometry is reported separately.

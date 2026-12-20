@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Stay in the foreground. Stop the entire group if one camera exits early.
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+: "${CAMERA_HOST:?provide the verified server name}"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/paho.whl"
+exec 9>.running
+flock -n 9 || exit 75
+case "${1:-}" in
+  offline) mode=(--offline) ;;
+  presence) mode=(--seconds 12) ;;
+  armed) mode=(--arm --seconds "${2:?duration required}") ;;
+  *) echo "Use offline, presence or armed" >&2; exit 64 ;;
+esac
+pids=()
+stop() {
+  local result=$?
+  trap - EXIT INT TERM HUP
+  for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  wait || true
+  if [[ -n ${TANK_LOG_DIR:-} ]]; then
+    printf '%s\n' "$result" > "$TANK_LOG_DIR/exit"
+  fi
+}
+trap stop EXIT
+trap 'exit 130' INT HUP
+trap 'exit 0' TERM
+for i in 1 2 3; do
+  if [[ -n ${TANK_LOG_DIR:-} ]]; then
+    python3 -u agent.py "$i" "${mode[@]}" >> "$TANK_LOG_DIR/$i.jsonl" &
+  else
+    python3 -u agent.py "$i" "${mode[@]}" &
+  fi
+  pids+=("$!")
+done
+for _ in 1 2 3; do wait -n; done
+pids=()
