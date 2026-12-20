@@ -1,4 +1,7 @@
 services:
+  rabbitmq:
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/5672"]
   menubuilder-backend:
     volumes:
       - type: bind

@@ -13,7 +13,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-RestrictAddressFamilies=AF_UNIX
+LoadCredential=rabbitmq:/etc/mb-mqtt-observer.password
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
 UMask=0022
 
 [Install]

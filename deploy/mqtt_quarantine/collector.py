@@ -1,9 +1,12 @@
 """Passive MQTT log correlation. Only reduced snapshots cross the host boundary."""
 
+import base64
 import collections
 import datetime as dt
+import http.client
 import ipaddress
 import json
+import logging
 import os
 import re
 import subprocess
@@ -74,8 +77,8 @@ def consume(line):
     key = pid[0]
     credential = CREDENTIAL.search(msg)
     mismatch = MISMATCH.search(msg)
-    if credential or mismatch:
-        identity = (credential or mismatch)[1]
+    if match := credential or mismatch:
+        identity = match[1]
         pending[key] = (stamp, identity, "credentials" if credential else "client_id")
         if len(pending) > 8192:
             pending.popitem(last=False)
@@ -101,6 +104,7 @@ def follow():
             text=True,
             errors="replace",
         ) as proc:
+            assert proc.stdout is not None
             for line in proc.stdout:
                 ts = line.partition(" ")[0]
                 if len(ts) < 20 or not ts.startswith("20"):
@@ -119,38 +123,64 @@ def follow():
         time.sleep(5)
 
 
+def connections():
+    # Resolve again after container replacement. Never follow HTTP redirects.
+    address = subprocess.check_output(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+            BROKER,
+        ],
+        timeout=4,
+        text=True,
+    )
+    host = ipaddress.IPv4Address(address.strip())
+    secret = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "rabbitmq").read_bytes().strip()
+    auth = base64.b64encode(b"mb_mqtt_observer:" + secret).decode("ascii")
+    client = http.client.HTTPConnection(str(host), 15672, timeout=8)
+    try:
+        client.request(
+            "GET",
+            "/rabbitmq/api/connections?columns=protocol,user,peer_host,peer_port",
+            headers={"Authorization": "Basic " + auth},
+        )
+        response = client.getresponse()
+        if response.status != 200:
+            raise http.client.HTTPException(f"Management HTTP {response.status}")
+        return json.load(response)
+    finally:
+        client.close()
+
+
+def mqtt_peers(rows):
+    # Reject partial responses rather than reporting missing neighbours as disconnected.
+    if not isinstance(rows, list):
+        raise ValueError("Expected connections array")
+    peers = collections.defaultdict(set)
+    ports = collections.defaultdict(set)
+    for row in rows:
+        protocol = row["protocol"]
+        if not isinstance(protocol, str):
+            raise ValueError("Invalid protocol")
+        if not protocol.startswith("MQTT "):
+            continue
+        ip = str(ipaddress.ip_address(row["peer_host"]))
+        user, port = row["user"], row["peer_port"]
+        if not isinstance(user, str) or not user or type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("Incomplete MQTT connection")
+        user = user[:128]
+        peers[ip].add(user)
+        ports[ip, user].add(port)
+    return peers, ports
+
+
 def sample():
     global active, sample_at, history_since, previous_ports, loss_at
     while True:
         try:
-            raw = subprocess.check_output(
-                [
-                    "docker",
-                    "exec",
-                    BROKER,
-                    "rabbitmqctl",
-                    "-q",
-                    "list_mqtt_connections",
-                    "peer_host",
-                    "user",
-                    "peer_port",
-                ],
-                timeout=18,
-                text=True,
-            )
-            peers = collections.defaultdict(set)
-            ports = collections.defaultdict(set)
-            for line in raw.splitlines():
-                fields = line.split()
-                if len(fields) != 3 or not fields[2].isdigit():
-                    continue
-                try:
-                    ip = str(ipaddress.ip_address(fields[0]))
-                except ValueError:
-                    continue
-                user = fields[1][:128]
-                peers[ip].add(user)
-                ports[ip, user].add(fields[2])
+            peers, ports = mqtt_peers(connections())
             now = int(time.time())
             with lock:
                 if sample_at and now - sample_at > 120:
@@ -159,7 +189,7 @@ def sample():
                     for key, current in ports.items():
                         if key in success:
                             for _ in current - previous_ports.get(key, set()):
-                                record(now, *key, "reconnect")
+                                record(now, key[0], key[1], "reconnect")
                 previous_ports = ports
                 active, sample_at = peers, now
                 for ip, users in peers.items():
@@ -169,8 +199,15 @@ def sample():
                             del success[next(iter(success))]
                             loss_at = now
                         success[ip, user] = now
-        except (OSError, subprocess.SubprocessError):
-            pass  # sample_at exposes the age of the last valid snapshot.
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            http.client.HTTPException,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
+            logging.warning("MQTT snapshot unavailable (%s)", type(exc).__name__)
         time.sleep(55)
 
 
