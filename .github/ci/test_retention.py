@@ -84,6 +84,9 @@ class RetentionTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch.object(deploy, "STATE", Path(tmp)),
             patch.object(deploy, "docker", side_effect=docker) as cli,
+            patch.dict(
+                deploy.DEPLOY_COMPONENTS[COMPONENT], compose=str(Path(tmp) / "compose.yaml")
+            ),
             patch.object(deploy, "run", return_value=image(104)),
         ):
             deploy.atomic_json(Path(tmp) / "app1-release.json", {"image": image(102)})
