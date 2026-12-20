@@ -256,11 +256,56 @@ async def test_busy_or_unknown_lease_never_submits(context, active):
 
 
 @pytest.mark.anyio
-async def test_unknown_lease_is_not_reported_as_idle(context):
-    _, _, control = context
-    control.return_value = {"agent": {"online": True}, "lease": {}}
-    result = await cameras.get_camera(4619, {"org_id": 1}, AsyncMock())
-    assert result["lease_active"] is None
+@pytest.mark.parametrize("active", [True, False, None, "false"])
+async def test_single_camera_observation_preserves_unknown_and_receipt_time(
+    context, active
+):
+    access, upstream, control = context
+    user = {"org_id": 1}
+    upstream.return_value = {
+        "org_id": 1,
+        "device_id": 4619,
+        "sn": "fixture",
+        "terminal_online": True,
+        "lease_active": active,
+        "items": [
+            {
+                "device_id": 4619,
+                "type": "84",
+                "updated_at": "receipt",
+                "gauges": {"300": [{"450": {"received_at": "device"}}]},
+            }
+        ],
+    }
+    result = await cameras.get_camera(4619, user, AsyncMock())
+    access.assert_awaited_once()
+    upstream.assert_awaited_once_with(
+        "GET", "devices/4619/camera-observation", 1, user, params={"sn": "fixture"}
+    )
+    control.assert_not_awaited()
+    assert result == {
+        "device_id": 4619,
+        "snapshot": {"received_at": "receipt"},
+        "terminal_online": True,
+        "lease_active": active if isinstance(active, bool) else None,
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("wrong", [{"org_id": 2}, {"device_id": 4618}, {"sn": "other"}])
+async def test_observation_rejects_mismatched_identity(context, wrong):
+    access, upstream, control = context
+    upstream.return_value = {"org_id": 1, "device_id": 4619, "sn": "fixture", **wrong}
+    with pytest.raises(HTTPException) as error:
+        await cameras.get_camera(4619, {"org_id": 1}, AsyncMock())
+    assert error.value.status_code == 502
+    control.assert_not_awaited()
+    upstream.reset_mock()
+    access.side_effect = HTTPException(403, "wrong tenant")
+    with pytest.raises(HTTPException) as error:
+        await cameras.get_camera(4619, {"org_id": 1}, AsyncMock())
+    assert error.value.status_code == 403
+    upstream.assert_not_awaited()
 
 
 @pytest.mark.anyio
@@ -517,4 +562,5 @@ async def test_main_app_presence_checks_the_requested_media_revision(
     )
     monkeypatch.setattr(cameras.iot_client, "remote_video_v2", inventory)
     assert await camera_main_app_online("fixture", 1, {"org_id": 1}) is expected
+    assert inventory.await_args is not None
     assert inventory.await_args.kwargs["camera_contract"] is True

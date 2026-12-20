@@ -388,34 +388,26 @@ async def get_camera(
     user: dict[str, Any] = Depends(require_permission(PERMISSION_VIDEO_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
-    terminal = await camera_access(device_id, user, db)
-    try:
-        gauges = await camera_request(
-            "GET",
-            "gauges/",
-            terminal.org_id,
-            user,
-            params={"device_id": device_id, "type": "84"},
-        )
-    except HTTPException as exc:
-        if exc.status_code != 404:
-            raise
-        gauges = {"items": []}
-    control = await iot_client.remote_input_status(
-        sn=terminal.sn, org_id=terminal.org_id, user=user
+    terminal = await _verify_device_access(device_id, user, db, require_active=False)
+    data = await camera_request(
+        "GET",
+        f"devices/{device_id}/camera-observation",
+        terminal.org_id,
+        user,
+        params={"sn": terminal.sn},
     )
-    main_online = await camera_main_app_online(terminal.sn, terminal.org_id, user)
+    if (
+        data.get("device_id") != device_id
+        or data.get("org_id") != terminal.org_id
+        or data.get("sn") != terminal.sn
+    ):
+        raise HTTPException(502, "Ответ сервиса не соответствует камере")
+    active = data.get("lease_active")
     return {
         "device_id": device_id,
-        "terminal_online": main_online
-        if main_online is not None
-        else (control.get("agent") or {}).get("online") is True,
-        "snapshot": camera_snapshot(gauges, device_id),
-        "lease_active": (
-            active
-            if isinstance(active := (control.get("lease") or {}).get("active"), bool)
-            else None
-        ),
+        "terminal_online": data.get("terminal_online") is True,
+        "snapshot": camera_snapshot(data, device_id),
+        "lease_active": active if isinstance(active, bool) else None,
     }
 
 
