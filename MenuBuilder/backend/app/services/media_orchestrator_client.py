@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.services.service_http import service_client
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +174,7 @@ class MediaOrchestratorClient:
                     timeout=self.timeout,
                 )
             else:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with service_client(timeout=self.timeout) as client:
                     resp = await client.request(
                         method=method,
                         url=url,

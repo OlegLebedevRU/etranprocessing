@@ -70,6 +70,14 @@ async def _cleanup_expired_sessions_task() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from app.services.service_http import service_pool
+
+    async with service_pool(), _lifespan(app):
+        yield
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
     # Schema compatibility verification at startup (strictly read-only, zero automatic DDL)
     if settings.database_url and settings.schema_compatibility_check_enabled:
         await verify_schema_compatibility(

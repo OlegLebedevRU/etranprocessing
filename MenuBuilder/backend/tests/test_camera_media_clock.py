@@ -128,7 +128,7 @@ async def test_camera_keepalive_uses_fixed_export_after_forward_backward_utc_jum
     status = {
         "agent": {"stream": {"stream_instance_id": stream, "descriptor": descriptor}}
     }
-    generic = {"stream_instance_id": stream, "expires_at": "invalid"}
+    generic: dict = {"stream_instance_id": stream, "expires_at": "invalid"}
     export = authority()
     status["agent"]["stream"]["media_clock_id"] = export["media_clock_id"]
     with (
@@ -170,12 +170,15 @@ async def test_camera_keepalive_uses_fixed_export_after_forward_backward_utc_jum
                 datetime.now(UTC) + timedelta(seconds=shift)
             ).isoformat()
             export.update(media_lease_expires_at=expiry, media_remaining_ms=remaining)
+            if observed:
+                generic.update(video_lease=export)
             await keepalive_device_control_lease(
                 1,
                 KeepaliveRequest(lease_id="test-lease"),
                 {"sub": "8", "session_id": "owned", "is_superuser": True},
                 AsyncMock(),
             )
+            assert renew.await_args and camera_lease.await_args
             observed.append(renew.await_args.args[1]["lease_expires_at"])
             assert renew.await_args.args[1]["contract_version"] == 3
             assert (
@@ -183,6 +186,9 @@ async def test_camera_keepalive_uses_fixed_export_after_forward_backward_utc_jum
                 == "siplite-camera/1.4.0"
             )
         assert observed == [1000000007, 1000000015, 1000000015]
+        assert camera_lease.await_count == 1
+        assert "video_lease" not in generic
+        generic.update(video_lease=export)
         # Lost/retired anchor is terminal even when generic UTC keepalive looks valid.
         export.pop("media_clock_id")
         count = sum(call.args[0] == "renew" for call in renew.await_args_list)
@@ -194,6 +200,7 @@ async def test_camera_keepalive_uses_fixed_export_after_forward_backward_utc_jum
                 AsyncMock(),
             )
         assert sum(call.args[0] == "renew" for call in renew.await_args_list) == count
+        assert renew.await_args
         assert renew.await_args.args[0] == "stop"
         assert renew.await_args.args[1]["stream_instance_id"] == stream
 

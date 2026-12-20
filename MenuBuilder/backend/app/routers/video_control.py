@@ -1657,6 +1657,7 @@ async def keepalive_device_control_lease(
                 or str(active_session.operation_id or "").startswith("op-stream-v2-")
             )
         )
+        renew_started = time.monotonic_ns()
         result = await iot_client.remote_input_keepalive(
             lease_id=body.lease_id,
             generation=body.generation,
@@ -1666,6 +1667,7 @@ async def keepalive_device_control_lease(
             include_video=include_video,
             camera_contract=camera_context.get("camera_contract"),
         )
+        renew_authority = result.pop("video_lease", None)
         renew_state = result.pop("video_state", None)
         confirmed_at = datetime.now(UTC)
         if (
@@ -1716,15 +1718,19 @@ async def keepalive_device_control_lease(
                             raise HTTPException(
                                 409, detail={"code": "camera_media_clock_unavailable"}
                             )
-                        queried_at = time.monotonic_ns()
-                        authority = await iot_client.remote_video_v2(
-                            terminal.sn,
-                            "lease",
-                            lease_id=body.lease_id,
-                            org_id=org_id,
-                            user=user,
-                            camera_contract=selected_camera,
-                        )
+                        # Charge the entire keepalive round trip to the lease budget.
+                        authority = renew_authority
+                        queried_at = renew_started
+                        if authority is None:  # Mixed-version rollout.
+                            queried_at = time.monotonic_ns()
+                            authority = await iot_client.remote_video_v2(
+                                terminal.sn,
+                                "lease",
+                                lease_id=body.lease_id,
+                                org_id=org_id,
+                                user=user,
+                                camera_contract=selected_camera,
+                            )
                         elapsed_ms = (
                             time.monotonic_ns() - queried_at + 999999
                         ) // 1000000

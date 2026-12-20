@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from app.services.camera_contract import CAMERA_MEDIA_REVISION
 from app.services.iot_client import iot_client
+from app.services.service_http import service_client
 
 
 async def camera_main_app_online(
@@ -39,7 +40,7 @@ async def camera_request(
     if not iot_client.base_url or not iot_client.service_token:
         raise HTTPException(503, "Сервис камеры не настроен")
     try:
-        async with httpx.AsyncClient(timeout=iot_client.timeout) as client:
+        async with service_client(timeout=iot_client.timeout) as client:
             response = await client.request(
                 method,
                 f"{iot_client.base_url}/api/internal/v1/{path}",

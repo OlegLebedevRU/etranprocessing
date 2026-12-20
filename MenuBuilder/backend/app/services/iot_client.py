@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from app.config import settings
 from app.schemas.mcp_events import UserEventFilters, UserEventPage
+from app.services.service_http import service_client
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ class IotPlatformClient:
         if requested_org_id is not None:
             payload["requested_org_id"] = requested_org_id
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.post(
                     f"{self.base_url}/api/internal/v1/provisioning/organizations/reserve",
                     json=payload,
@@ -151,7 +152,7 @@ class IotPlatformClient:
             "name": name,
             "tags": tags or {"source": "etranprocessing"},
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with service_client(timeout=self.timeout) as client:
             resp = await client.post(
                 url, json=payload, headers=self._get_headers(org_id=org_id)
             )
@@ -182,7 +183,7 @@ class IotPlatformClient:
 
         url = f"{self.base_url}/api/internal/v1/provisioning/terminals/batch"
         payload = {"terminals": terminals}
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with service_client(timeout=self.timeout) as client:
             resp = await client.post(url, json=payload, headers=self._get_headers())
             resp.raise_for_status()
             return resp.json().get("results", [])
@@ -200,7 +201,7 @@ class IotPlatformClient:
 
         url = f"{self.base_url}/api/internal/v1/provisioning/terminals/status"
         payload = {"device_ids": device_ids}
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with service_client(timeout=self.timeout) as client:
             resp = await client.post(
                 url, json=payload, headers=self._get_headers(org_id=org_id)
             )
@@ -213,7 +214,7 @@ class IotPlatformClient:
         """Fetch one IoT device, including sys tag and l4con presence."""
         if not self.base_url or not self.service_token:
             raise HTTPException(status_code=503, detail="IoT device status unavailable")
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with service_client(timeout=self.timeout) as client:
             resp = await client.get(
                 f"{self.base_url}/api/internal/v1/devices/",
                 params={"org_id": org_id, "device_id": device_id, "size": 1},
@@ -238,7 +239,7 @@ class IotPlatformClient:
             else:
                 params.append((key, str(value)))
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 response = await client.get(
                     f"{self.base_url}/api/internal/v1/device-events/search",
                     params=tuple(params),
@@ -291,7 +292,7 @@ class IotPlatformClient:
             "name": name,
             "is_active": is_active,
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with service_client(timeout=self.timeout) as client:
             resp = await client.post(
                 url, json=payload, headers=self._get_headers(org_id=org_id)
             )
@@ -327,7 +328,7 @@ class IotPlatformClient:
             return res
 
         url = f"{self.base_url}/api/internal/v1/provisioning/api-keys/{org_id}"
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with service_client(timeout=self.timeout) as client:
             resp = await client.get(
                 url,
                 params={"mask": "true" if mask else "false"},
@@ -350,7 +351,7 @@ class IotPlatformClient:
             return {"status": "deleted", "org_id": org_id}
 
         url = f"{self.base_url}/api/internal/v1/provisioning/api-keys/{org_id}"
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with service_client(timeout=self.timeout) as client:
             resp = await client.delete(url, headers=self._get_headers(org_id=org_id))
             if resp.status_code == 404:
                 return None
@@ -461,7 +462,7 @@ class IotPlatformClient:
         url = f"{self.base_url}/api/internal/v1/remote-input/devices/{sn}/status"
         headers = self._get_headers(org_id=org_id, user=user)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.get(url, headers=headers)
                 resp.raise_for_status()
                 return resp.json()
@@ -502,7 +503,7 @@ class IotPlatformClient:
         if ttl_sec is not None:
             payload["ttl_sec"] = ttl_sec
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.post(url, json=payload, headers=headers)
                 resp.raise_for_status()
                 return resp.json()
@@ -534,7 +535,7 @@ class IotPlatformClient:
         headers = self._get_headers(org_id=org_id, user=user)
         payload = {"scope": scope}
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.post(url, json=payload, headers=headers)
                 resp.raise_for_status()
                 return resp.json()
@@ -566,7 +567,7 @@ class IotPlatformClient:
             payload["session_id"] = str(session_id)
         timeout = min(self.timeout, 2.0)
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with service_client(timeout=timeout) as client:
                 resp = await client.request(
                     "DELETE", url, json=payload, headers=headers
                 )
@@ -620,7 +621,7 @@ class IotPlatformClient:
         if action in ("inventory", "start"):
             timeout = max(timeout, 40.0)
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with service_client(timeout=timeout) as client:
                 if action == "inventory":
                     inventory_params: dict[str, str | bool] = {}
                     if source_id:
@@ -686,7 +687,7 @@ class IotPlatformClient:
         headers = self._get_headers(org_id=org_id, user=user)
         timeout = settings.iot_rpc_inventory_timeout_seconds
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with service_client(timeout=timeout) as client:
                 resp = await client.get(
                     url, params={"refresh": refresh}, headers=headers
                 )
@@ -732,7 +733,7 @@ class IotPlatformClient:
         payload = {"mode": mode, "source_id": str(source_id), "profile": profile}
         timeout = settings.iot_rpc_stream_start_timeout_seconds
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with service_client(timeout=timeout) as client:
                 resp = await client.post(url, json=payload, headers=headers)
                 resp.raise_for_status()
                 return resp.json()
@@ -773,7 +774,7 @@ class IotPlatformClient:
         )
         headers = self._get_headers(org_id=org_id, user=user)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.post(url, headers=headers)
                 resp.raise_for_status()
                 return resp.json()
@@ -822,7 +823,7 @@ class IotPlatformClient:
             payload["stream_instance_id"] = stream_instance_id
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.post(url, json=payload, headers=headers)
                 resp.raise_for_status()
                 return resp.json()
@@ -860,13 +861,15 @@ class IotPlatformClient:
             from app.services.camera_contract import camera_headers
 
             params["include_video"] = "true"
+            if camera_contract:
+                params["include_video_lease"] = "true"
             headers["X-L4-Media-Contract"] = "l4-media/3.0.0"
             headers.update(camera_headers(camera_contract or False))
         payload = {}
         if generation is not None:
             payload["generation"] = generation
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.post(
                     url,
                     params=params or None,
@@ -898,7 +901,7 @@ class IotPlatformClient:
         url = f"{self.base_url}/api/internal/v1/remote-input/lease/{lease_id}"
         headers = self._get_headers(org_id=org_id, user=user)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.delete(url, headers=headers)
                 if resp.status_code == status.HTTP_404_NOT_FOUND:
                     return
@@ -933,7 +936,7 @@ class IotPlatformClient:
         headers = self._get_headers(org_id=org_id, user=user)
         payload = {"x": x, "y": y}
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with service_client(timeout=self.timeout) as client:
                 resp = await client.post(url, json=payload, headers=headers)
                 resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
@@ -976,7 +979,7 @@ class IotPlatformClient:
             payload["client_ref"] = client_ref
         timeout = settings.remote_control_click_timeout_sec
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with service_client(timeout=timeout) as client:
                 resp = await client.post(url, json=payload, headers=headers)
                 resp.raise_for_status()
                 return resp.json()
@@ -1028,7 +1031,7 @@ class IotPlatformClient:
             payload["stream_instance_id"] = stream_instance_id
         timeout = settings.remote_control_click_timeout_sec
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with service_client(timeout=timeout) as client:
                 resp = await client.post(url, json=payload, headers=headers)
                 resp.raise_for_status()
                 return resp.json()
