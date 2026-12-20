@@ -37,7 +37,8 @@ class Service:
             | {
                 p
                 for spec in self.janus.pending.values()
-                for p in (spec["videoport"], spec["videortcpport"])
+                for track in spec["media"]
+                for p in (track["port"], track["rtcpport"])
             }
         )
 

@@ -22,23 +22,31 @@ def fmtp(track: Data) -> str:
     return f"profile-level-id={track['profile_level_id']};packetization-mode=1"
 
 
+def rtp_mount(key: int, port: int, rtcp: int, track: Data) -> Data:
+    return {
+        "id": key,
+        "type": "rtp",
+        "media": [
+            {
+                "type": "video",
+                "mid": "v",
+                "port": port,
+                "rtcpport": rtcp,
+                "pt": track["payload_type"],
+                "codec": track["codec"],
+                "fmtp": fmtp(track),
+            }
+        ],
+    }
+
+
 def mount(s: Session) -> Data:
     t = (
         s.request["descriptor"]["tracks"][0]
         if s.format_version > 1
         else {"codec": "h264", "payload_type": 96, "profile_level_id": "42e01f"}
     )
-    params = {
-        "id": s.mountpoint_id,
-        "type": "rtp",
-        "video": True,
-        "audio": False,
-        "videoport": s.rtp_port,
-        "videortcpport": s.rtcp_port,
-        "videopt": t["payload_type"],
-        "videocodec": t["codec"],
-        "videofmtp": fmtp(t),
-    }
+    params = rtp_mount(s.mountpoint_id, s.rtp_port, s.rtcp_port, t)
     if s.pin:
         params["pin"] = s.pin
     if s.request.get("descriptor", {}).get("source_type") == "camera":
@@ -53,13 +61,13 @@ def matches(info: Data, spec: Data) -> bool:
     tracks = info.get("media", [])
     if not isinstance(tracks, list) or len(tracks) != 1 or not isinstance(tracks[0], dict):
         return False
-    video = tracks[0]
+    video, expected = tracks[0], spec["media"][0]
     return (
         info.get("id", spec["id"]) == spec["id"]
         and (info.get("pin") or "") == spec.get("pin", "")
-        and video.get("type", "video") == "video"
-        and all(video.get(k) == spec["video" + k] for k in ("port", "rtcpport", "pt", "fmtp"))
-        and str(video.get("codec", "")).lower() == spec["videocodec"]
+        and video.get("type") == "video"
+        and all(video.get(k) == expected[k] for k in ("port", "rtcpport", "pt", "fmtp"))
+        and str(video.get("codec", "")).lower() == expected["codec"]
     )
 
 
@@ -169,18 +177,8 @@ class Janus:
         verified = set()
         for name, track in tests.items():
             key = 1_000_000_000 + secrets.randbelow(900_000_000)
-            spec = {
-                "id": key,
-                "type": "rtp",
-                "video": True,
-                "audio": False,
-                "videoport": port,
-                "videortcpport": port + 1,
-                "videopt": 96,
-                "videocodec": track["codec"],
-                "videofmtp": fmtp(track),
-                "pin": secrets.token_hex(16),
-            }
+            spec = rtp_mount(key, port, port + 1, {**track, "payload_type": 96})
+            spec["pin"] = secrets.token_hex(16)
             if await self.call(ip, "info", id=key):
                 continue
             self.pending[key] = spec

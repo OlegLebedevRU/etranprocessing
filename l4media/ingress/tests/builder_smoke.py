@@ -165,13 +165,17 @@ def main():
                     "request": "create",
                     "type": "rtp",
                     "id": 1987654321,
-                    "audio": False,
-                    "video": True,
-                    "videoport": 6300,
-                    "videortcpport": 6301,
-                    "videopt": 96,
-                    "videocodec": "h265",
-                    "videofmtp": "profile-space=0;profile-id=1;tier-flag=0;level-id=93;sprop-max-don-diff=0",
+                    "media": [
+                        {
+                            "type": "video",
+                            "mid": "v",
+                            "port": 6300,
+                            "rtcpport": 6301,
+                            "pt": 96,
+                            "codec": "h265",
+                            "fmtp": "profile-space=0;profile-id=1;tier-flag=0;level-id=93;sprop-max-don-diff=0",
+                        }
+                    ],
                 }
             )
             diagnostic({"request": "info", "id": 1987654321})

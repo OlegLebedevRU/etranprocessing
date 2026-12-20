@@ -91,10 +91,12 @@ export class JanusStreamingClient {
   private async handleJsepOffer(jsep: RTCSessionDescriptionInit): Promise<void> {
     if (!this.pc || this.isDestroyed || !this.sessionId || !this.handleId) return;
 
+    const pc = this.pc;
     try {
-      await this.pc.setRemoteDescription(new RTCSessionDescription(jsep));
-      const answer = await this.pc.createAnswer();
-      await this.pc.setLocalDescription(answer);
+      await pc.setRemoteDescription(new RTCSessionDescription(jsep));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      if (this.pc !== pc) return;
 
       this.send({
         janus: "message",
@@ -109,7 +111,7 @@ export class JanusStreamingClient {
       });
       this.onStatusChange?.("streaming");
     } catch (err: any) {
-      this.onError?.(err?.message || "Ошибка обработки SDP offer от Janus");
+      if (this.pc === pc) this.onError?.(err?.message || "Ошибка обработки SDP offer от Janus");
     }
   }
 
@@ -182,26 +184,29 @@ export class JanusStreamingClient {
           return;
         }
         this.ws = ws;
-        const failed = () => {
+        const failed = (delay: number) => {
+          if (this.ws !== ws) return;
           clearTimeout(timer);
           ws.onopen = ws.onclose = ws.onerror = null;
           ws.close();
           this.ws = null;
           if (attempts === 1) {
-            timer = setTimeout(connect, 500);
+            timer = setTimeout(connect, delay);
           } else {
             this.cancelOpening = undefined;
             reject(new Error("Медиасервер Janus не подтвердил WebSocket-соединение после двух попыток"));
           }
         };
-        timer = setTimeout(failed, 6000);
-        ws.onerror = ws.onclose = failed;
+        // Retry only before Janus create. Allow slow links the full second attempt.
+        timer = setTimeout(() => failed(0), attempts === 1 ? 1500 : 6000);
+        ws.onerror = ws.onclose = () => failed(500);
         ws.onopen = () => {
+          if (this.ws !== ws) return;
           clearTimeout(timer);
           this.cancelOpening = undefined;
           ws.onerror = null;
           ws.onclose = () => {
-            if (!this.isDestroyed) this.onStatusChange?.("disconnected");
+            if (this.ws === ws) this.dispose("disconnected");
           };
           ws.onmessage = (event) => {
             try {
@@ -233,6 +238,7 @@ export class JanusStreamingClient {
 
     // 1. Create Session
     const createResp = await this.sendTransaction({ janus: "create" });
+    if (this.isDestroyed) throw new DOMException("Открытие плеера отменено", "AbortError");
     this.sessionId = createResp?.data?.id;
     if (!this.sessionId) {
       throw new Error("Не удалось получить session_id от Janus");
@@ -255,6 +261,7 @@ export class JanusStreamingClient {
       session_id: this.sessionId,
       plugin: "janus.plugin.streaming",
     });
+    if (this.isDestroyed) throw new DOMException("Открытие плеера отменено", "AbortError");
     this.handleId = attachResp?.data?.id;
     if (!this.handleId) {
       throw new Error("Не удалось подключить плагин streaming в Janus");
@@ -287,6 +294,7 @@ export class JanusStreamingClient {
     };
 
     this.pc.ontrack = (event) => {
+      if (this.pc !== event.target) return;
       if (event.streams && event.streams[0]) {
         this.onRemoteTrack(event.streams[0]);
       } else {
@@ -369,6 +377,10 @@ export class JanusStreamingClient {
   }
 
   public async stop(): Promise<void> {
+    this.dispose("stopped");
+  }
+
+  private dispose(status: "stopped" | "disconnected"): void {
     this.sample = undefined;
     if (this.isDestroyed) return;
     this.isDestroyed = true;
@@ -377,26 +389,6 @@ export class JanusStreamingClient {
     if (this.keepaliveTimer) {
       clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = null;
-    }
-
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.sessionId && this.handleId) {
-      try {
-        this.send({
-          janus: "message",
-          session_id: this.sessionId,
-          handle_id: this.handleId,
-          transaction: this.randomTx(),
-          body: { request: "stop" },
-        });
-        this.send({
-          janus: "detach",
-          session_id: this.sessionId,
-          handle_id: this.handleId,
-          transaction: this.randomTx(),
-        });
-      } catch {
-        /* ignore */
-      }
     }
 
     for (const [, pending] of this.pendingTransactions) {
@@ -410,13 +402,16 @@ export class JanusStreamingClient {
       this.pc = null;
     }
 
+    // The dedicated Janus WebSocket owns this session. Closing it releases
+    // all handles, even if the publisher has already removed the mountpoint.
     if (this.ws) {
+      this.ws.onclose = this.ws.onmessage = null;
       this.ws.close();
       this.ws = null;
     }
 
     this.sessionId = null;
     this.handleId = null;
-    this.onStatusChange?.("stopped");
+    this.onStatusChange?.(status);
   }
 }

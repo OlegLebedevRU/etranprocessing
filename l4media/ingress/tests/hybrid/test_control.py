@@ -95,14 +95,20 @@ class Streaming:
         if op == "list":
             res = {"list": []}
         elif op == "create":
-            assert "videobufferkf" not in q
+            assert not any(k.startswith(("video", "audio")) for k in q)
+            (track,) = q["media"]
+            assert track["mid"] == "v" and track["type"] == "video"
+            assert track["rtcpport"] == track["port"] + 1
+            assert track["codec"] in ("h264", "h265") and track["fmtp"]
             if self.delay:
                 self.entered.set()
                 await self.resume.wait()
             self.items[key] = {
                 "id": key,
                 "pin": q.get("pin"),
-                "media": [{k: q["video" + k] for k in ("port", "rtcpport", "codec", "pt", "fmtp")}],
+                "media": [
+                    {k: track[k] for k in ("type", "mid", "port", "rtcpport", "codec", "pt", "fmtp")}
+                ],
             }
             res = {"streaming": "created"}
         elif op == "info":

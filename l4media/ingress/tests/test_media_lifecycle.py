@@ -389,12 +389,16 @@ def test_reconciliation_orphan_cleanup(base_url: str, janus_host: str, janus_adm
             "id": orphan_mp_id,
             "name": f"orphan-{orphan_mp_id}",
             "description": "Orphan mountpoint for reconciliation test",
-            "video": True,
-            "audio": False,
-            "videoport": 6188,
-            "videortcpport": 6189,
-            "videopt": 96,
-            "videocodec": "h264",
+            "media": [
+                {
+                    "type": "video",
+                    "mid": "v",
+                    "port": 6188,
+                    "rtcpport": 6189,
+                    "pt": 96,
+                    "codec": "h264",
+                }
+            ],
         },
     )
 
