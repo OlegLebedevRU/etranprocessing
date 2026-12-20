@@ -59,7 +59,7 @@ become active again. A rollback to the previous binary requires draining v2
 sessions first, then disabling HEVC and rolling back the image. Old code cannot
 consume JSON v2 Redis records. No database migration is needed.
 
-Validation: `make test all` and `tests/builder_smoke.py` (isolated Docker network
+Validation requires Python 3.14. Run `uv run make test` and [the builder smoke test](../README.md#штатный-выпуск) (isolated Docker network
 on the builder). The latter checks runtime Janus, Redis crash reload, three
 codec-specific SDP watch offers and synthetic L4RTP counters; it explicitly does
 not claim decoded sample or authorized multi-user admission. Real H264/HEVC

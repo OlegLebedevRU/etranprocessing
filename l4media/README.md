@@ -3,13 +3,7 @@
 Negotiated siplite camera reader, configuration and verification:
 [camera reader](../docs/etran_arch-siplite-camera-media-reader.md).
 
-> 📖 **Полная архитектурная спецификация:**  
-> Детальное описание архитектуры, матрицы портов, формата видеопотока и способов интеграции с `MenuBuilder` представлено в **[`ARCHITECTURE.md`](ARCHITECTURE.md)** и **[`docs/etran_arch-l4media-streaming-architecture.md`](../docs/etran_arch-l4media-streaming-architecture.md)**.  
-> 📊 **Профилирование ресурсов, юнит-бюджеты и расчет емкости (480p vs 720p):** **[`docs/etran_arch-l4media-resource-profiling-and-unit-budgets.md`](../docs/etran_arch-l4media-resource-profiling-and-unit-budgets.md)**.
-
-Изолированный серверный программный стек для приёма видеостримов от терминалов под управлением `leo4proxy` (протокол **L4RTP/1**) через защищённый взаимный TLS (**mTLS**), демультиплексирования потоков по серийному номеру (**SN**) и ретрансляции в медиа-сервер **Janus Gateway** для последующей раздачи в WebRTC.
-
----
+[Архитектура и порты](ARCHITECTURE.md) · [Сессии и транспорт](../docs/etran_arch-l4media-streaming-architecture.md) · [Ресурсы](../docs/etran_arch-l4media-resource-profiling-and-unit-budgets.md) · [Регламент выпуска](deploy/README.md)
 
 ## 1. Архитектура и сетевая схема
 
@@ -142,7 +136,7 @@ l4media/
 
 ### Штатный выпуск
 
-По [регламенту](../docs/ops_run-beta-ci-cd.md) выпустить `l4media-ingress` с `--build-only`. Для проверки кандидата на builder задать `L4MEDIA_TEST_IMAGE`, `L4MEDIA_JANUS_IMAGE` и `L4MEDIA_TEST_REDIS_IMAGE` полными ссылками с digest и выполнить из корня checkout `python3 l4media/ingress/tests/builder_smoke.py`. Тест создаёт изолированную сеть и временные контейнеры. Затем запустить тот же компонент без `--build-only` на той же ревизии. Для изменений портала отдельно выпустить `menubuilder-backend` и `menubuilder-frontend`.
+По [регламенту](../docs/ops_run-beta-ci-cd.md) выпустить `l4media-ingress` с `--build-only`. На builder использовать Python 3.14 из окружения launcher с его `UV_PYTHON_INSTALL_DIR` и `UV_CACHE_DIR`. Для проверки кандидата задать `L4MEDIA_TEST_IMAGE`, `L4MEDIA_JANUS_IMAGE` и `L4MEDIA_TEST_REDIS_IMAGE` полными ссылками с digest и выполнить из корня checkout `uv run --no-project --python 3.14 python l4media/ingress/tests/builder_smoke.py`. Тест создаёт изолированную сеть и временные контейнеры. Затем запустить тот же компонент без `--build-only` на той же ревизии. Для изменений портала отдельно выпустить `menubuilder-backend` и `menubuilder-frontend`.
 
 На production сверить итоговые образы, ID контейнеров соседних сервисов, ревизию, `/health`, `/ready` и согласованные возможности. Перенести принятые digest в конфигурацию постоянного запуска и повторить сверку без пересоздания стека. Во время перехода удалить прежнее монтирование статических маршрутов. Не запускать сборку на production. Для отката использовать предыдущий digest и совместимую конфигурацию.
 

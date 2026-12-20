@@ -1,12 +1,6 @@
 # Архитектура подсистемы видеотрансляций l4media
 
-> 📌 **Центральный архитектурный документ проекта:**  
-> Полная официальная версия документа зарегистрирована в общесистемном каталоге документации платформы:  
-> **[`docs/etran_arch-l4media-streaming-architecture.md`](../docs/etran_arch-l4media-streaming-architecture.md)**.  
-> 📊 **Профилирование ресурсов, юнит-бюджеты и расчет емкости (480p vs 720p):**  
-> **[`docs/etran_arch-l4media-resource-profiling-and-unit-budgets.md`](../docs/etran_arch-l4media-resource-profiling-and-unit-budgets.md)**.
-
----
+[Обзор сессий и формата L4RTP/1](../docs/etran_arch-l4media-streaming-architecture.md) · [Модель ресурсов](../docs/etran_arch-l4media-resource-profiling-and-unit-budgets.md) · [Регламент выпуска](deploy/README.md)
 
 ## 1. Назначение и контекст подсистемы
 
@@ -142,6 +136,8 @@ ffmpeg.exe -hide_banner -f gdigrab -framerate 8 -i desktop -an ^
 ---
 
 ## 5. Управление видео
+
+Плагин Streaming запускается без статических точек. Порты и ID назначаются при подготовке сессий.
 
 [Гибридный ingress](README.md) принимает только сессионные изменения. IoT и MenuBuilder вызывают API по внутренней сети с сервисным токеном. Точка Janus проверяется по идентификатору, PIN, RTP/RTCP, codec, PT и fmtp. Прямое создание и удаление точки из MenuBuilder исключено. При несовпадении владельца удаление запрещено. Неуспешная очистка резервирует пару до повторной сверки. Внешние клиенты используют прежние протоколы L4RTP/1 и WebRTC.
 

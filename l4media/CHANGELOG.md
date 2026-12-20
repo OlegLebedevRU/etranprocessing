@@ -2,9 +2,21 @@
 
 ## Unreleased
 
-### Added
+### Changed
 
-- Negotiated `l4-media/3.0.0` uses one immutable versioned descriptor for desktop, USB and IP cameras, including native 3000x2000 HEVC. The existing URLs select the pinned shared schema through `X-L4-Media-Contract`. Runtime format probes, lifecycle identity and Redis restore retain the selected version.
+- Python 3.14 управляет медиасессиями, Redis и Janus. Нативный модуль C11 обслуживает транспорт, обратный RTCP и прекращает пересылку по монотонному сроку аренды.
+- Проверка возможностей Janus выполняется в фоне. Для каждого образа при запуске требуется проверенный digest.
+
+### Fixed
+
+- Остановленная сессия сохраняется до ожидания Janus. При ошибке удаления точки её порты зарезервированы до повторной сверки. Готовность сервиса проверяется через `/ready`.
+
+### Removed
+
+- Удалены прежний монолит ingress, прямое изменение маршрутов, статический маршрут и тестовая точка Janus `alpha-stream`.
+
+
+### Added
 
 - Negotiated `l4-media/3.0.0` accepts one immutable, versioned descriptor for desktop, USB and IP cameras, including native 3000x2000 HEVC. Existing management URLs select the exact shared schema via `X-L4-Media-Contract`; runtime Janus format probes, lifecycle identity and Redis restore retain the selected version. Frozen v2/camera schemas and RTP handling are unchanged.
 
@@ -12,7 +24,7 @@
 
 - Consolidated the accepted 18D source-build/registry scripts and historical
   handoff into main without replacing newer ingress lifecycle code or rolling
-  back pinned image digests. Optional image overrides come from private env;
+  back pinned image digests. Image references require explicit digests;
   Janus rebuild remains an explicitly requested operation.
 
 - Перенесены в репозиторий уже работавшие на сервере Redis-сохранение медиасессий и маршрутов, а также проверка существующего Janus mountpoint перед повторным использованием.
