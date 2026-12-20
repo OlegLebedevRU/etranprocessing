@@ -38,7 +38,9 @@ done
 echo "=== [3/6] Validating mounted CA-issued dev.leo4.ru certificate ==="
 # Paths come from Compose/private .env; never generate self-signed replacements.
 # Validate the selected release before stopping the currently running service.
+sh deploy/verify-images.sh --before-pull
 sudo docker compose -p l4media pull
+sh deploy/verify-images.sh
 sudo docker compose -p l4media run --rm --no-deps \
     --entrypoint /docker-entrypoint.d/40-verify-media-certificate.sh nginx
 
@@ -47,7 +49,7 @@ sudo docker ps --format '{{.Names}} {{.Status}}' > /tmp/docker_ps_before_l4media
 echo "Active containers before deploy recorded."
 
 echo "=== [5/6] Pulling and starting l4media stack ==="
-sudo docker compose -p l4media up -d --no-build
+sudo docker compose -p l4media up -d --no-build --pull never
 
 echo "=== [6/6] Verifying service statuses and external container isolation ==="
 sudo docker compose -p l4media ps

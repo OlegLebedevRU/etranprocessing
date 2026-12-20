@@ -4,6 +4,7 @@ Run from repository root: python3 l4media/ingress/tests/builder_smoke.py
 Requires Docker permission, no application credentials. Runtime secrets are random.
 The synthetic RTP below proves forwarding/counters only, never decoded video.
 """
+
 import json
 import os
 import re
@@ -17,20 +18,28 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
-JANUS = "dev-leo4-ru.cr.cloud.ru/l4media-janus@sha256:93265665a92482ec1de2c9571a08d27c87b1dee06efc000f717ed42dfe2438ae"
+JANUS = os.environ.get("L4MEDIA_JANUS_IMAGE", "")
+if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", JANUS):
+    raise SystemExit("Set L4MEDIA_JANUS_IMAGE to the release digest for smoke testing")
 
 
-def docker(*args, capture=True):
-    return subprocess.check_output(["docker", *args], text=True).strip() if capture else subprocess.check_call(["docker", *args])
+def docker(*args: str, capture: bool = True) -> str:
+    if capture:
+        return subprocess.check_output(["docker", *args], text=True).strip()
+    subprocess.check_call(["docker", *args])
+    return ""
 
 
 def http(base, path, payload=None, token=None, expected=200):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["X-Media-Service-Token"] = token
-    req = urllib.request.Request(base + path, data=json.dumps(payload).encode() if payload is not None else None, headers=headers)
+    req = urllib.request.Request(
+        base + path, data=json.dumps(payload).encode() if payload is not None else None, headers=headers
+    )
     try:
         response = urllib.request.urlopen(req, timeout=15)
     except urllib.error.HTTPError as error:
@@ -48,7 +57,7 @@ def wait_ready(base, path, token=None):
     for _ in range(60):
         try:
             return http(base, path, token=token)
-        except (OSError, AssertionError):
+        except OSError, AssertionError:
             time.sleep(1)
     raise RuntimeError("Isolated service did not become ready")
 
@@ -62,27 +71,72 @@ def main():
         if not re.fullmatch(r"[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}", image):
             raise ValueError("Acceptance image must use an immutable registry digest")
         docker("pull", image, capture=False)
-        revision = json.loads(docker("image", "inspect", image))[0]["Config"]["Labels"]["org.opencontainers.image.revision"]
+        revision = json.loads(docker("image", "inspect", image))[0]["Config"]["Labels"][
+            "org.opencontainers.image.revision"
+        ]
     else:
         image = "l4media-ingress-candidate:" + revision[:12]
-        docker("build", "--build-arg", f"SOURCE_REVISION={revision}", "-t", image, str(ROOT / "l4media/ingress"), capture=False)
+        docker(
+            "build",
+            "--build-arg",
+            f"SOURCE_REVISION={revision}",
+            "-t",
+            image,
+            str(ROOT / "l4media/ingress"),
+            capture=False,
+        )
     token, secret = secrets.token_hex(32), secrets.token_hex(32)
     names = []
     docker("network", "create", prefix)
+
     def run(suffix, *args):
         name = prefix + "-" + suffix
         names.append(name)
         docker("run", "-d", "--name", name, "--network", prefix, "--network-alias", suffix, *args)
         return name
+
     try:
-        redis = run("redis", "redis:7.4-alpine")
+        redis_image = os.environ.get("L4MEDIA_TEST_REDIS_IMAGE", "")
+        if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", redis_image):
+            raise SystemExit("Set L4MEDIA_TEST_REDIS_IMAGE to the isolated Redis digest")
+        run("redis", redis_image)
         mounts = []
         for filename in ("janus.jcfg", "janus.transport.http.jcfg", "janus.plugin.streaming.jcfg"):
             mounts += ["-v", f"{ROOT / 'l4media/janus' / filename}:/usr/local/etc/janus/{filename}:ro"]
-        janus = run("janus", "-p", "127.0.0.1::8088", "-p", "127.0.0.1::7088", "-e", f"JANUS_ADMIN_SECRET={secret}", *mounts, JANUS)
-        ingress = run("ingress", "-p", "127.0.0.1::9100", "-p", "127.0.0.1::9000", "-e", "JANUS_HOST=janus", "-e", f"JANUS_ADMIN_SECRET={secret}", "-e", f"L4MEDIA_SERVICE_TOKEN={token}", "-e", "L4MEDIA_HEVC_ENABLED=1", "-e", f"L4MEDIA_SOURCE_REVISION={revision}", "-e", "REDIS_URL=redis://redis:6379/2", image)
+        janus = run(
+            "janus",
+            "-p",
+            "127.0.0.1::8088",
+            "-p",
+            "127.0.0.1::7088",
+            "-e",
+            f"JANUS_ADMIN_SECRET={secret}",
+            *mounts,
+            JANUS,
+        )
+        ingress = run(
+            "ingress",
+            "-p",
+            "127.0.0.1::9100",
+            "-p",
+            "127.0.0.1::9000",
+            "-e",
+            "JANUS_HOST=janus",
+            "-e",
+            f"JANUS_ADMIN_SECRET={secret}",
+            "-e",
+            f"L4MEDIA_SERVICE_TOKEN={token}",
+            "-e",
+            "L4MEDIA_HEVC_ENABLED=1",
+            "-e",
+            f"L4MEDIA_SOURCE_REVISION={revision}",
+            "-e",
+            "REDIS_URL=redis://redis:6379/2",
+            image,
+        )
         base = f"http://127.0.0.1:{port(ingress, 9100)}"
         wait_ready(base, "/health")
+        caps = {}
         for _ in range(20):
             caps = http(base, "/api/v2/media/capabilities", token=token)
             if caps["hevc_runtime_verified"]:
@@ -90,25 +144,68 @@ def main():
             time.sleep(1)
         if not caps["hevc_runtime_verified"]:
             admin = f"http://127.0.0.1:{port(janus, 7088)}"
+
             def diagnostic(request):
-                response = http(admin, "/admin", {"janus":"message_plugin", "transaction":"diagnostic", "admin_secret":secret, "plugin":"janus.plugin.streaming", "request":request})
+                response = http(
+                    admin,
+                    "/admin",
+                    {
+                        "janus": "message_plugin",
+                        "transaction": "diagnostic",
+                        "admin_secret": secret,
+                        "plugin": "janus.plugin.streaming",
+                        "request": request,
+                    },
+                )
                 text = json.dumps(response).replace(secret, "REDACTED").replace(token, "REDACTED")
                 print("JANUS diagnostic:", text)
-            diagnostic({"request":"create", "type":"rtp", "id":1987654321, "audio":False, "video":True, "videoport":6300, "videortcpport":6301, "videopt":96, "videocodec":"h265", "videofmtp":"profile-space=0;profile-id=1;tier-flag=0;level-id=93;sprop-max-don-diff=0"})
-            diagnostic({"request":"info", "id":1987654321})
+
+            diagnostic(
+                {
+                    "request": "create",
+                    "type": "rtp",
+                    "id": 1987654321,
+                    "audio": False,
+                    "video": True,
+                    "videoport": 6300,
+                    "videortcpport": 6301,
+                    "videopt": 96,
+                    "videocodec": "h265",
+                    "videofmtp": "profile-space=0;profile-id=1;tier-flag=0;level-id=93;sprop-max-don-diff=0",
+                }
+            )
+            diagnostic({"request": "info", "id": 1987654321})
         assert caps["hevc_runtime_verified"] and caps["dependencies_ready"], caps
         http(base, "/api/v2/media/capabilities", expected=401)
-        http(base, "/api/v2/media/sessions/start", dict(unexpected=True), token, 400)
+        http(base, "/api/v2/media/sessions/start", {"unexpected": True}, token, 400)
         spec = http(base, "/api/v2/openapi.json")
         assert spec["openapi"] == "3.1.0"
         request = json.loads((ROOT / "contracts/hevc-v2/fixtures/media_start.json").read_text())["payload"]
         request["lease_expires_at"] = int(time.time()) + 120
         prepared = http(base, "/api/v2/media/sessions/start", request, token, 201)
         assert prepared["descriptor"] == request["descriptor"]
-        assert http(base, "/api/v2/media/sessions/start", request, token)["session_id"] == request["session_id"]
-        identity = dict(contract_version=2, sn=request["publisher"]["sn"], lease_id=request["lease_id"], session_id=request["session_id"], stream_instance_id=request["publisher"]["stream_instance_id"], descriptor_revision=request["descriptor"]["descriptor_revision"])
-        health_path = "/api/v2/media/sessions/" + identity["session_id"] + "?" + urllib.parse.urlencode({k: v for k, v in identity.items() if k not in ("contract_version", "session_id")})
-        bad = json.loads(json.dumps(request)); bad["descriptor"]["tracks"][0]["payload_type"] = 97
+        assert (
+            http(base, "/api/v2/media/sessions/start", request, token)["session_id"]
+            == request["session_id"]
+        )
+        identity: dict[str, Any] = {
+            "contract_version": 2,
+            "sn": request["publisher"]["sn"],
+            "lease_id": request["lease_id"],
+            "session_id": request["session_id"],
+            "stream_instance_id": request["publisher"]["stream_instance_id"],
+            "descriptor_revision": request["descriptor"]["descriptor_revision"],
+        }
+        health_path = (
+            "/api/v2/media/sessions/"
+            + identity["session_id"]
+            + "?"
+            + urllib.parse.urlencode(
+                {k: v for k, v in identity.items() if k not in ("contract_version", "session_id")}
+            )
+        )
+        bad = json.loads(json.dumps(request))
+        bad["descriptor"]["tracks"][0]["payload_type"] = 97
         http(base, "/api/v2/media/sessions/start", bad, token, 409)
         # Crash/reload uses real Redis and restores exact descriptor, never implicit H264.
         docker("kill", "--signal", "KILL", ingress)
@@ -121,9 +218,23 @@ def main():
         # Three watch handles including late join receive the same codec-specific offer.
         janus_base = f"http://127.0.0.1:{port(janus, 8088)}"
         for _ in range(3):
-            session = http(janus_base, "/janus", {"janus": "create", "transaction": uuid.uuid4().hex})["data"]["id"]
-            handle = http(janus_base, f"/janus/{session}", {"janus": "attach", "plugin": "janus.plugin.streaming", "transaction": uuid.uuid4().hex})["data"]["id"]
-            http(janus_base, f"/janus/{session}/{handle}", {"janus": "message", "transaction": uuid.uuid4().hex, "body": {"request": "watch", "id": prepared["mountpoint_id"], "pin": prepared["pin"]}})
+            session = http(janus_base, "/janus", {"janus": "create", "transaction": uuid.uuid4().hex})[
+                "data"
+            ]["id"]
+            handle = http(
+                janus_base,
+                f"/janus/{session}",
+                {"janus": "attach", "plugin": "janus.plugin.streaming", "transaction": uuid.uuid4().hex},
+            )["data"]["id"]
+            http(
+                janus_base,
+                f"/janus/{session}/{handle}",
+                {
+                    "janus": "message",
+                    "transaction": uuid.uuid4().hex,
+                    "body": {"request": "watch", "id": prepared["mountpoint_id"], "pin": prepared["pin"]},
+                },
+            )
             event = http(janus_base, f"/janus/{session}?maxev=1")
             assert "H265/90000" in event.get("jsep", {}).get("sdp", ""), event
         sn = identity["sn"].encode()
@@ -150,7 +261,32 @@ def main():
         wait_ready(base, "/health")
         assert http(base, health_path, token=token)["state"] == "stopped"
         assert http(base, "/api/v2/media/sessions/start", request, token)["state"] == "stopped"
-        print(json.dumps({"source_revision": revision, "checkout_revision": checkout_revision, "tested_image": image, "image_id": docker("image", "inspect", image, "--format", "{{.Id}}"), "janus_image": JANUS, "checks": ["auth", "strict_request", "openapi", "runtime_probe", "prepare_replay", "descriptor_conflict", "redis_crash_reload", "three_H265_SDP_offers", "L4RTP_forward_health", "stale_stop", "janus_failure_and_restart", "stopped_crash_reload_no_resurrection"], "decoded_video": False}))
+        print(
+            json.dumps(
+                {
+                    "source_revision": revision,
+                    "checkout_revision": checkout_revision,
+                    "tested_image": image,
+                    "image_id": docker("image", "inspect", image, "--format", "{{.Id}}"),
+                    "janus_image": JANUS,
+                    "checks": [
+                        "auth",
+                        "strict_request",
+                        "openapi",
+                        "runtime_probe",
+                        "prepare_replay",
+                        "descriptor_conflict",
+                        "redis_crash_reload",
+                        "three_H265_SDP_offers",
+                        "L4RTP_forward_health",
+                        "stale_stop",
+                        "janus_failure_and_restart",
+                        "stopped_crash_reload_no_resurrection",
+                    ],
+                    "decoded_video": False,
+                }
+            )
+        )
     finally:
         for name in reversed(names):
             subprocess.run(["docker", "rm", "-f", name], check=False, stdout=subprocess.DEVNULL)

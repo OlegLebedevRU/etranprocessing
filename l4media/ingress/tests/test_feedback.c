@@ -1,7 +1,5 @@
 /* Exercise the production implementation with real nonblocking sockets. */
-#define main ingress_server_main
-#include "../src/l4media_ingress.c"
-#undef main
+#include "../src/engine.c"
 #include <assert.h>
 
 static int janus_socket(struct sockaddr_in* target) {
@@ -51,7 +49,8 @@ static void feedback(int janus, struct sockaddr_in* sender, IngressClient* c, in
 int main(void) {
     g_epoll_fd = epoll_create1(0);
     assert(g_epoll_fd >= 0);
-    g_janus_ip.s_addr = htonl(INADDR_LOOPBACK);
+    struct in_addr loopback = {.s_addr=htonl(INADDR_LOOPBACK)};
+    g_routes.entries[0].ip = g_routes.entries[1].ip = loopback;
     int a[2], b[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, a) == 0);
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, b) == 0);
@@ -98,8 +97,7 @@ int main(void) {
     assert(sendto(ua, saturated_pli, sizeof(saturated_pli), 0, (struct sockaddr*)&sa, sizeof(sa)) == sizeof(saturated_pli));
     assert(receive_feedback(ca) && ca->feedback_dropped == 1);
     uint64_t old_udp_tag = (ca->rtcp_generation << 2) | 3;
-    int changed = 0;
-    assert(delete_route("A", &changed) && changed == 1);
+    assert(drop(find_route("A")) == 1);
     assert(ca->rtcp_fd == -1 && ca->rtcp_port == 0 && ca->tx_len == frame_len);
     assert(find_event_client(old_udp_tag) == NULL);
     size_t received = 0;
@@ -112,7 +110,7 @@ int main(void) {
     assert(received == frame_len && ca->tx_len == 0);
     for (size_t i = 4; i < frame_len; i++) assert(buf[i] == 0xAA);
     assert(ca->state == STATE_FRAMING); /* Route deletion keeps transport open. */
-    update_client_targets_for_sn("A", 0, ntohs(jb.sin_port));
+    update_client_targets_for_sn("A", 0, ntohs(jb.sin_port), loopback);
     assert(ensure_rtcp_socket(ca));
     assert(find_event_client(old_udp_tag) == NULL);
     assert(ca->rtcp_generation != (old_udp_tag >> 2));

@@ -161,7 +161,7 @@ Dockerfile выполняет `npm ci`, `npm test` и production build; `vitest`
 Базовые образы зафиксированы linux/amd64 digest. Buildx 0.37.1 и uv 0.12.5
 скачиваются с проверкой SHA256 из `deploy/beta/versions.json`.
 Это предсказуемая идентичность выпуска, не обещание побайтово одинаковой
-пересборки: build-system requirements Python и пакеты apk ingress пока не
+пересборки: build-system requirements Python и системные пакеты ingress пока не
 зафиксированы отдельным snapshot package repository.
 
 ## Выбор компонентов и повтор после ошибки
@@ -296,7 +296,7 @@ override вместо замены базового Compose, `--no-deps --no-bui
 health-check и попытка отката образа при ошибке. Автоматический downgrade БД
 запрещён; миграции ProcessingBackend должны быть обратно совместимыми.
 Frontend обновляет assets до `index.html`, сохраняет старые assets и не
-перезапускает общий Nginx. Runtime routes l4media, Janus, `.env` и сертификаты
+перезапускает общий Nginx. Маршруты l4media существуют только в рамках сессий ingress. Конфигурация Janus, `.env` и сертификаты
 автоматически не доставляются.
 
 Ручной откат образа: вернуть в override/базовый Compose digest предыдущего

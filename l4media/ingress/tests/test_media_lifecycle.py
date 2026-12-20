@@ -57,9 +57,9 @@ def http_request(
         content = exc.read().decode("utf-8")
         try:
             return exc.code, json.loads(content) if content else {}
-        except Exception:
+        except json.JSONDecodeError:
             return exc.code, {"error": content}
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         return 0, {"error": str(exc)}
 
 
@@ -81,17 +81,11 @@ def test_openapi_spec(base_url: str):
     print("\n[TEST 1] Verifying OpenAPI 3.0.3 specification...")
     status, data = http_request(f"{base_url}/api/v1/openapi.json")
     assert status == 200, f"Expected 200, got {status}: {data}"
-    assert data.get("openapi") == "3.0.3", (
-        f"Invalid OpenAPI version: {data.get('openapi')}"
-    )
+    assert data.get("openapi") == "3.0.3", f"Invalid OpenAPI version: {data.get('openapi')}"
     paths = data.get("paths", {})
     assert "/api/v1/media/sessions/start" in paths, "Missing start endpoint in OpenAPI"
-    assert "/api/v1/media/sessions/{session_id}" in paths, (
-        "Missing health endpoint in OpenAPI"
-    )
-    assert "/api/v1/media/sessions/{session_id}/stop" in paths, (
-        "Missing stop endpoint in OpenAPI"
-    )
+    assert "/api/v1/media/sessions/{session_id}" in paths, "Missing health endpoint in OpenAPI"
+    assert "/api/v1/media/sessions/{session_id}/stop" in paths, "Missing stop endpoint in OpenAPI"
     assert "/api/v1/media/reconcile" in paths, "Missing reconcile endpoint in OpenAPI"
     assert "/api/v1/media/metrics" in paths, "Missing metrics endpoint in OpenAPI"
     print("  [PASS] OpenAPI specification valid and verified.")
@@ -112,16 +106,12 @@ def test_service_auth(base_url: str):
 
     # Case C: Valid X-Media-Service-Token -> 200 OK
     headers_good = {"X-Media-Service-Token": DEFAULT_SERVICE_TOKEN}
-    status, data = http_request(
-        f"{base_url}/api/v1/media/metrics", headers=headers_good
-    )
+    status, data = http_request(f"{base_url}/api/v1/media/metrics", headers=headers_good)
     assert status == 200, f"Expected 200 with valid token, got {status}: {data}"
 
     # Case D: Valid Authorization: Bearer <token> -> 200 OK
     headers_bearer = {"Authorization": f"Bearer {DEFAULT_SERVICE_TOKEN}"}
-    status, data = http_request(
-        f"{base_url}/api/v1/media/metrics", headers=headers_bearer
-    )
+    status, data = http_request(f"{base_url}/api/v1/media/metrics", headers=headers_bearer)
     assert status == 200, f"Expected 200 with Bearer token, got {status}: {data}"
 
     # Case E: Backward-compatibility: legacy /health, /stats, /routes do not require token
@@ -130,9 +120,7 @@ def test_service_auth(base_url: str):
     status, _ = http_request(f"{base_url}/routes")
     assert status == 200, f"Legacy /routes failed: status {status}"
 
-    print(
-        "  [PASS] Service Authentication enforcement and legacy compatibility verified."
-    )
+    print("  [PASS] Service Authentication enforcement and legacy compatibility verified.")
 
 
 def test_lifecycle_full_flow(base_url: str, janus_host: str, janus_admin_port: int):
@@ -166,14 +154,10 @@ def test_lifecycle_full_flow(base_url: str, janus_host: str, janus_admin_port: i
     rtp_port = resp.get("rtp_port")
     rtcp_port = resp.get("rtcp_port")
     assert rtp_port and rtp_port >= 6010, f"Invalid rtp_port: {rtp_port}"
-    assert rtcp_port == rtp_port + 1, (
-        f"Expected rtcp_port={rtp_port + 1}, got {rtcp_port}"
-    )
+    assert rtcp_port == rtp_port + 1, f"Expected rtcp_port={rtp_port + 1}, got {rtcp_port}"
 
     # Step 2: Verify mountpoint created in Janus
-    j_info = janus_admin_call(
-        janus_host, janus_admin_port, {"request": "info", "id": device_id}
-    )
+    j_info = janus_admin_call(janus_host, janus_admin_port, {"request": "info", "id": device_id})
     j_resp = j_info.get("response", {})
     assert j_resp.get("streaming") == "info", f"Mountpoint missing in Janus: {j_info}"
     assert j_resp.get("info", {}).get("id") == device_id
@@ -184,16 +168,14 @@ def test_lifecycle_full_flow(base_url: str, janus_host: str, janus_admin_port: i
     assert route_resp.get("rtp_port") == rtp_port
 
     # Step 4: Verify GET /api/v1/media/sessions/{session_id}
-    status, health = http_request(
-        f"{base_url}/api/v1/media/sessions/{session_id}", headers=headers
-    )
+    status, health = http_request(f"{base_url}/api/v1/media/sessions/{session_id}", headers=headers)
     assert status == 200, f"Health check failed: status {status}: {health}"
     assert health.get("session_id") == session_id
     assert health.get("state") == "active"
     assert health.get("media_state") == "waiting_media"
     assert health.get("transport_connected") is False
     assert health.get("ttl_sec") == 300
-    assert health.get("ttl_remaining_sec") <= 300
+    assert health["ttl_remaining_sec"] <= 300
 
     # Step 5: Stop Media Session
     stop_payload = {"operation_id": f"op-stop-{session_id}", "reason": "operator_quit"}
@@ -215,9 +197,7 @@ def test_lifecycle_full_flow(base_url: str, janus_host: str, janus_admin_port: i
     assert public_health["active_media_sessions"] == metrics["active_media_sessions"] == 0
 
     # Step 6: Verify mountpoint destroyed in Janus
-    j_info_after = janus_admin_call(
-        janus_host, janus_admin_port, {"request": "info", "id": device_id}
-    )
+    j_info_after = janus_admin_call(janus_host, janus_admin_port, {"request": "info", "id": device_id})
     assert j_info_after.get("response", {}).get("error_code") == 455, (
         f"Mountpoint was NOT destroyed in Janus: {j_info_after}"
     )
@@ -324,12 +304,8 @@ def test_device_mutual_exclusion(base_url: str):
         headers=headers,
         body={"session_id": sess_b, "sn": shared_sn, "device_id": 9302},
     )
-    assert status_b == 409, (
-        f"Expected 409 Conflict for busy device, got {status_b}: {resp_b}"
-    )
-    assert resp_b.get("error") == "session_busy", (
-        f"Expected error='session_busy', got: {resp_b}"
-    )
+    assert status_b == 409, f"Expected 409 Conflict for busy device, got {status_b}: {resp_b}"
+    assert resp_b.get("error") == "session_busy", f"Expected error='session_busy', got: {resp_b}"
 
     # Stop session A
     http_request(
@@ -345,9 +321,7 @@ def test_device_mutual_exclusion(base_url: str):
         headers=headers,
         body={"session_id": sess_b, "sn": shared_sn, "device_id": 9302},
     )
-    assert status_b2 in (200, 201), (
-        f"Start sess_b after sess_a stop failed: {status_b2}: {resp_b2}"
-    )
+    assert status_b2 in (200, 201), f"Start sess_b after sess_a stop failed: {status_b2}: {resp_b2}"
 
     # Cleanup session B
     http_request(
@@ -396,15 +370,11 @@ def test_concurrency(base_url: str):
         headers=headers,
     )
 
-    print(
-        "  [PASS] Concurrency: exactly 1 winner, remainder cleanly rejected with 409."
-    )
+    print("  [PASS] Concurrency: exactly 1 winner, remainder cleanly rejected with 409.")
 
 
-def test_reconciliation_orphan_cleanup(
-    base_url: str, janus_host: str, janus_admin_port: int
-):
-    print("\n[TEST 7] Verifying Automated Reconciliation & Orphan Resource Pruning...")
+def test_reconciliation_orphan_cleanup(base_url: str, janus_host: str, janus_admin_port: int):
+    print("\n[TEST 7] Reconciliation preserves foreign mountpoints")
     headers = {"X-Media-Service-Token": DEFAULT_SERVICE_TOKEN}
     orphan_mp_id = 9888
     orphan_sn = f"test-orphan-sn-{int(time.time())}"
@@ -429,48 +399,18 @@ def test_reconciliation_orphan_cleanup(
     )
 
     # Verify orphan exists in Janus
-    j_check = janus_admin_call(
-        janus_host, janus_admin_port, {"request": "info", "id": orphan_mp_id}
-    )
+    j_check = janus_admin_call(janus_host, janus_admin_port, {"request": "info", "id": orphan_mp_id})
     assert j_check.get("response", {}).get("streaming") == "info"
 
-    # 2. Inject orphan route directly into Ingress
-    http_request(f"{base_url}/routes/{orphan_sn}?rtp=6188&rtcp=6189", method="PUT")
-    status, r_check = http_request(f"{base_url}/routes/{orphan_sn}")
-    assert status == 200
-
-    # 3. Trigger reconciliation
-    status, recon = http_request(
-        f"{base_url}/api/v1/media/reconcile", method="POST", headers=headers
-    )
-    assert status == 200, f"Reconciliation failed: {status}: {recon}"
-    assert recon.get("status") == "ok"
-    assert recon.get("orphans_cleaned_mountpoints", 0) >= 1
-    assert recon.get("orphans_cleaned_routes", 0) >= 1
-
-    # 4. Confirm orphan mountpoint is pruned in Janus
-    j_check_after = janus_admin_call(
-        janus_host, janus_admin_port, {"request": "info", "id": orphan_mp_id}
-    )
-    assert j_check_after.get("response", {}).get("error_code") == 455, (
-        f"Orphan mountpoint was not destroyed: {j_check_after}"
-    )
-
-    # 5. Confirm orphan route is pruned from Ingress
-    status_r, _ = http_request(f"{base_url}/routes/{orphan_sn}")
-    assert status_r == 404, "Orphan route was not removed from Ingress"
-
-    # 6. Confirm demo mountpoint 1 is preserved
-    j_demo = janus_admin_call(
-        janus_host, janus_admin_port, {"request": "info", "id": 1}
-    )
-    assert j_demo.get("response", {}).get("streaming") == "info", (
-        "Demo mountpoint 1 was destroyed!"
-    )
-
-    print(
-        "  [PASS] Reconciliation successfully pruned orphans while protecting static resources."
-    )
+    try:
+        status, _ = http_request(f"{base_url}/routes/{orphan_sn}?rtp=6188&rtcp=6189", method="PUT")
+        assert status == 405
+        status, recon = http_request(f"{base_url}/api/v1/media/reconcile", method="POST", headers=headers)
+        assert status == 200 and recon.get("status") == "ok"
+        after = janus_admin_call(janus_host, janus_admin_port, {"request": "info", "id": orphan_mp_id})
+        assert after["response"]["info"]["id"] == orphan_mp_id
+    finally:
+        janus_admin_call(janus_host, janus_admin_port, {"request": "destroy", "id": orphan_mp_id})
 
 
 def test_ttl_watchdog_expiration(base_url: str, janus_host: str, janus_admin_port: int):
@@ -500,21 +440,15 @@ def test_ttl_watchdog_expiration(base_url: str, janus_host: str, janus_admin_por
     time.sleep(11.0)
 
     # Health check must report state='stopped' and stop_reason='ttl_expired'
-    status, health = http_request(
-        f"{base_url}/api/v1/media/sessions/{session_id}", headers=headers
-    )
+    status, health = http_request(f"{base_url}/api/v1/media/sessions/{session_id}", headers=headers)
     assert status == 200, f"Health check failed: {status}: {health}"
-    assert health.get("state") == "stopped", (
-        f"Expected state='stopped', got: {health.get('state')}"
-    )
+    assert health.get("state") == "stopped", f"Expected state='stopped', got: {health.get('state')}"
     assert health.get("stop_reason") == "ttl_expired", (
         f"Expected stop_reason='ttl_expired', got: {health.get('stop_reason')}"
     )
 
     # Verify Janus mountpoint is destroyed
-    j_info = janus_admin_call(
-        janus_host, janus_admin_port, {"request": "info", "id": device_id}
-    )
+    j_info = janus_admin_call(janus_host, janus_admin_port, {"request": "info", "id": device_id})
     assert j_info.get("response", {}).get("error_code") == 455, (
         f"Mountpoint was not cleaned up on TTL: {j_info}"
     )
@@ -551,15 +485,11 @@ def run_all(
     if not DEFAULT_SERVICE_TOKEN or not DEFAULT_JANUS_ADMIN_SECRET:
         raise RuntimeError("Set L4MEDIA_SERVICE_TOKEN and JANUS_ADMIN_SECRET for integration tests")
     base_url = f"http://{host}:{control_port}"
-    print(
-        "================================================================================"
-    )
+    print("================================================================================")
     print(" Starting l4media Media Lifecycle Contract & Integration Test Suite")
     print(f" Ingress Control API: {base_url}")
     print(f" Janus WebRTC Admin:  http://{janus_host}:{janus_admin_port}/admin")
-    print(
-        "================================================================================"
-    )
+    print("================================================================================")
 
     test_openapi_spec(base_url)
     test_service_auth(base_url)
@@ -571,13 +501,9 @@ def run_all(
     test_ttl_watchdog_expiration(base_url, janus_host, janus_admin_port)
     test_metrics_endpoint(base_url)
 
-    print(
-        "\n================================================================================"
-    )
+    print("\n================================================================================")
     print(" ALL 9 MEDIA LIFECYCLE TESTS PASSED SUCCESSFULLY!")
-    print(
-        "================================================================================"
-    )
+    print("================================================================================")
 
 
 if __name__ == "__main__":

@@ -136,7 +136,9 @@ def health(component, container):
         )
         if "janus.plugin.streaming" not in info.get("plugins", {}):
             raise RuntimeError("Janus streaming plugin is unavailable")
-    elif component == "l4media-ingress":
+    elif component in {"l4media-ingress", "l4media-ingress-ready"}:
+        # A previous image restored on rollback may only support /health.
+        endpoint = "ready" if component == "l4media-ingress-ready" else "health"
         docker(
             "exec",
             container,
@@ -145,7 +147,7 @@ def health(component, container):
             "--silent",
             "--max-time",
             "5",
-            "http://127.0.0.1:9100/health",
+            f"http://127.0.0.1:9100/{endpoint}",
         )
     elif component == "l4media-nginx":
         docker("exec", container, "/docker-entrypoint.d/40-verify-media-certificate.sh")
@@ -186,6 +188,38 @@ def wait_healthy(component, container):
             time.sleep(5)
 
 
+def verify_media_images(model, expected):
+    services = model.get("services", {})
+    if model.get("name") != "l4media" or set(services) != set(expected):
+        raise RuntimeError("Unexpected media project or service set")
+    for service, image in expected.items():
+        if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", image):
+            raise RuntimeError(f"Missing immutable digest for {service}")
+        if services[service].get("image") != image:
+            raise RuntimeError(f"Media release mismatch for {service}")
+
+
+def check_media_candidate(command, component, image):
+    # Validate the resolved model without printing private environment variables.
+    model = json.loads(run(*command, "config", "--format", "json", capture=True))
+    expected = {}
+    for service in ("nginx", "janus", "ingress"):
+        if service == DEPLOY_COMPONENTS[component]["service"]:
+            expected[service] = image
+        else:
+            container = run(*command, "ps", "-q", service, capture=True)
+            expected[service] = docker(
+                "inspect", "--format", "{{.Config.Image}}", container, capture=True
+            )
+    verify_media_images(model, expected)
+    for service, ref in expected.items():
+        digests = json.loads(
+            docker("image", "inspect", "--format", "{{json .RepoDigests}}", ref, capture=True)
+        )
+        if ref not in (digests or []):
+            raise RuntimeError(f"Local digest mismatch for {service}")
+
+
 def deploy_service(component, image, revision):
     spec = DEPLOY_COMPONENTS[component]
     override = STATE / (spec["project"] + "-images.json")
@@ -224,6 +258,8 @@ def deploy_service(component, image, revision):
     atomic_json(candidate, updated)
     command = compose_command(component, candidate)
     run(*command, "config", "--quiet")
+    if spec["project"] == "l4media":
+        check_media_candidate(command, component, image)
     if component == "l4media-nginx":
         # Inspect the candidate image's actual mounts before replacing live TLS.
         run(
@@ -270,6 +306,8 @@ def deploy_service(component, image, revision):
             actual = docker("inspect", "--format", "{{.Image}}", container, capture=True)
             if actual != expected:
                 raise RuntimeError("Running image does not match the published digest")
+            if component == "l4media-ingress":
+                wait_healthy("l4media-ingress-ready", container)
     except Exception:
         print(
             "Deployment failed; restoring the previous service image (no schema downgrade).",

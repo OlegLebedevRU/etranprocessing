@@ -207,6 +207,17 @@ class DeploymentTests(unittest.TestCase):
             self.assertFalse(any("up" in call for call in calls))
             self.assertFalse((Path(tmp) / "user1-images.json").exists())
 
+    def test_media_preflight_requires_exact_service_digests(self):
+        image = "example/ingress@sha256:" + "a" * 64
+        expected = {"ingress": image}
+        model = {"name": "l4media", "services": {"ingress": {"image": image}}}
+        deploy.verify_media_images(model, expected)
+        for ref in ("example/ingress:latest", image[:-1] + "b"):
+            with self.assertRaises(RuntimeError):
+                deploy.verify_media_images(model, {"ingress": ref})
+        with self.assertRaises(RuntimeError):
+            deploy.verify_media_images(model, {})
+
     def test_media_certificate_failure_leaves_running_nginx_untouched(self):
         with tempfile.TemporaryDirectory() as tmp:
             calls = []
@@ -221,6 +232,7 @@ class DeploymentTests(unittest.TestCase):
                 patch.object(deploy, "STATE", Path(tmp)),
                 patch.object(deploy, "run", side_effect=execute),
                 patch.object(deploy, "docker", return_value="previous-image"),
+                patch.object(deploy, "check_media_candidate"),
                 self.assertRaisesRegex(RuntimeError, "invalid media certificate"),
             ):
                 deploy.deploy_service("l4media-nginx", "candidate-image", "a" * 40)

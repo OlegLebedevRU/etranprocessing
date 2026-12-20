@@ -695,6 +695,30 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     }
   };
 
+  // Keep the measurements local. Device and lease identifiers never enter the timeline.
+  const attachVideo = useCallback((stream: MediaStream, started: number, role: "viewer" | "publisher") => {
+    const video = videoRef.current;
+    if (!video) return;
+    const received = performance.now();
+    video.srcObject = stream;
+    video.requestVideoFrameCallback?.((now, frame) => {
+      if (videoRef.current !== video || video.srcObject !== stream) return;
+      const { captureTime } = frame as VideoFrameCallbackMetadata & { captureTime?: number };
+      const end = Math.max(now, frame.expectedDisplayTime);
+      const name = `l4media.${role}.first-frame`;
+      performance.clearMeasures(name);
+      performance.measure(name, {
+        start: started, end,
+        detail: {
+          trackMs: received - started,
+          renderMs: end - received,
+          frameAgeMs: captureTime != null && captureTime <= end ? end - captureTime : null,
+        },
+      });
+    });
+    video.play().catch(() => {});
+  }, []);
+
   // Подключение зрителя (Viewer)
   const handleViewerConnect = useCallback(
     async (deviceId: number) => {
@@ -705,6 +729,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       setStatusText("Запрос аренды для просмотра...");
 
       try {
+        const startedAt = performance.now();
         const sessionData = await createVideoSession(deviceId, 3);
         if (!sessionData.stream_instance_id) throw new Error("Publisher epoch unavailable");
         coordinatorRef.current.startSession({
@@ -723,10 +748,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           mountpointId: sessionData.mountpoint_id,
           pin: sessionData.pin,
           onRemoteTrack: (stream) => {
-            if (videoRef.current) {
-              videoRef.current.srcObject = stream;
-              videoRef.current.play().catch(() => {});
-            }
+            if (janusClientRef.current === client) attachVideo(stream, startedAt, "viewer");
           },
           onStatusChange: (status) => {
             if (status === "connecting") {
@@ -761,7 +783,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         setStatusText(formatted.message);
       }
     },
-    [stopSession]
+    [attachVideo, stopSession]
   );
 
   // Запуск трансляции оператором
@@ -779,6 +801,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     setRefusalNotice(null);
     setStreamStage("starting");
     setStatusText("Проверка камеры…");
+    const startedAt = performance.now();
     const attempt = new CameraAttempt(cameraOnly ? 120000 : null);
     startAttemptRef.current = attempt;
     playbackAttemptRef.current = attempt;
@@ -850,11 +873,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         mountpointId: sessionData.mountpoint_id,
         pin: sessionData.pin,
         onRemoteTrack: (stream) => {
-          if (attempt.signal.aborted) return;
-          if (videoRef.current) {
-            videoRef.current.srcObject = stream;
-            videoRef.current.play().catch(() => {});
-          }
+          if (!attempt.signal.aborted && janusClientRef.current === client) attachVideo(stream, startedAt, "publisher");
         },
         onStatusChange: (status) => {
           if (attempt.signal.aborted) return;

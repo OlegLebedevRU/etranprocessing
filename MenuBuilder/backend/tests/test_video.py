@@ -14,7 +14,6 @@ from app.database import get_db
 from app.main import app
 from app.models import Terminal
 from app.routers.video import (
-    _ensure_janus_mountpoint,
     _get_ingress_status,
     _mountpoint_pins,
     get_device_ports,
@@ -121,8 +120,6 @@ async def test_second_viewer_reuses_lease_session_after_stream_start(
         patch.object(
             media_orchestrator_client, "start_session", AsyncMock(side_effect=start)
         ) as create,
-        patch("app.routers.video._ensure_janus_mountpoint", AsyncMock()) as janus,
-        patch("app.routers.video._ensure_ingress_route", AsyncMock()) as route,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -143,8 +140,6 @@ async def test_second_viewer_reuses_lease_session_after_stream_start(
         assert second.json()["resolved_codec"] == "h264"
         assert "descriptor" not in second.json()
         create.assert_awaited_once()
-        janus.assert_not_awaited()
-        route.assert_not_awaited()
 
 
 @pytest.mark.anyio
@@ -179,8 +174,6 @@ async def test_orchestrator_failure_never_falls_back_to_janus(
         patch.object(
             media_orchestrator_client, "start_session", AsyncMock(side_effect=error)
         ),
-        patch("app.routers.video._ensure_janus_mountpoint", AsyncMock()) as janus,
-        patch("app.routers.video._ensure_ingress_route", AsyncMock()) as route,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -190,8 +183,6 @@ async def test_orchestrator_failure_never_falls_back_to_janus(
                 headers={"Authorization": f"Bearer {operator_token}"},
             )
         assert response.status_code == error.status_code
-        janus.assert_not_awaited()
-        route.assert_not_awaited()
 
 
 @pytest.mark.anyio
@@ -209,21 +200,27 @@ async def test_route_before_start_session_creation(
         "lease": {
             "active": True,
             "lease_id": "lease-route-1",
+            "expires_at": (datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
             "scope": "stream",
             "owner_user_id": "op_user",
             "stream_instance_id": None,
         },
     }
 
-    mock_ingress_route = AsyncMock()
-    mock_janus_mp = AsyncMock()
-
     with (
         patch.object(
             iot_client, "remote_input_status", new=AsyncMock(return_value=op_status)
         ),
-        patch("app.routers.video._ensure_ingress_route", new=mock_ingress_route),
-        patch("app.routers.video._ensure_janus_mountpoint", new=mock_janus_mp),
+        patch.object(
+            media_orchestrator_client,
+            "get_session_health",
+            AsyncMock(side_effect=MediaSessionNotFoundError()),
+        ),
+        patch.object(
+            media_orchestrator_client,
+            "start_session",
+            AsyncMock(side_effect=lambda **kw: kw),
+        ) as start,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -240,14 +237,13 @@ async def test_route_before_start_session_creation(
             assert data["pin"] is not None
             assert len(data["pin"]) > 0
 
-            # Verify ingress route was configured with device ports
-            rtp_port, rtcp_port = get_device_ports(1)
-            mock_ingress_route.assert_called_once_with("sn0001", rtp_port, rtcp_port)
-
-            # Verify Janus mountpoint was configured with the same pin
-            mock_janus_mp.assert_called_once_with(
-                1, 1, rtp_port, rtcp_port, pin=data["pin"]
-            )
+            start.assert_awaited_once()
+            assert start.await_args is not None
+            args = start.await_args.kwargs
+            assert args["session_id"] == "lease-route-1"
+            assert (args["rtp_port"], args["rtcp_port"]) == get_device_ports(1)
+            assert args["pin"] == data["pin"]
+            assert args["lease_expires_at"] > time.time()
 
 
 @pytest.mark.anyio
@@ -284,7 +280,6 @@ async def test_existing_media_identity_mismatch_is_rejected(
             AsyncMock(return_value=existing),
         ),
         patch.object(media_orchestrator_client, "start_session", AsyncMock()) as start,
-        patch("app.routers.video._ensure_janus_mountpoint", AsyncMock()) as janus,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -296,7 +291,6 @@ async def test_existing_media_identity_mismatch_is_rejected(
         assert response.status_code == 409
         assert "private-pin" not in response.text
         start.assert_not_awaited()
-        janus.assert_not_awaited()
 
 
 @pytest.mark.anyio
@@ -313,6 +307,7 @@ async def test_pin_stability_on_repeated_session_creation(
         "lease": {
             "active": True,
             "lease_id": "lease-stable-pin",
+            "expires_at": (datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
             "scope": "stream",
             "owner_user_id": "op_user",
             "stream_instance_id": None,
@@ -323,8 +318,16 @@ async def test_pin_stability_on_repeated_session_creation(
         patch.object(
             iot_client, "remote_input_status", new=AsyncMock(return_value=op_status)
         ),
-        patch("app.routers.video._ensure_ingress_route", new=AsyncMock()),
-        patch("app.routers.video._ensure_janus_mountpoint", new=AsyncMock()),
+        patch.object(
+            media_orchestrator_client,
+            "get_session_health",
+            AsyncMock(side_effect=MediaSessionNotFoundError()),
+        ),
+        patch.object(
+            media_orchestrator_client,
+            "start_session",
+            AsyncMock(side_effect=lambda **kw: kw),
+        ),
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -358,116 +361,6 @@ async def test_pin_stability_on_repeated_session_creation(
             assert r3.status_code == 200
             pin3 = r3.json()["pin"]
             assert pin1 == pin3
-
-
-@pytest.mark.anyio
-async def test_janus_mountpoint_idempotent_reuse():
-    """_ensure_janus_mountpoint reuses existing mountpoint when PIN matches without destroying it."""
-    # Pre-populate pin
-    pin = get_or_create_mountpoint_pin(1, lease_id="lease-test")
-
-    # Simulate Janus responses:
-    # 1. create session -> 200, id=100
-    # 2. attach plugin -> 200, id=200
-    # 3. create mountpoint -> 200, but plugin returns error 456 ("already exists")
-    # 4. session destroy -> 200
-    responses = [
-        # session create
-        AsyncMock(
-            status_code=200, json=lambda: {"janus": "success", "data": {"id": 100}}
-        ),
-        # attach plugin
-        AsyncMock(
-            status_code=200, json=lambda: {"janus": "success", "data": {"id": 200}}
-        ),
-        # create mountpoint -> first time succeeds
-        AsyncMock(
-            status_code=200,
-            json=lambda: {
-                "janus": "success",
-                "plugindata": {"data": {"streaming": "created", "id": 1}},
-            },
-        ),
-        # destroy temporary session
-        AsyncMock(status_code=200, json=lambda: {"janus": "success"}),
-    ]
-
-    mock_client = AsyncMock()
-    mock_client.post = AsyncMock(side_effect=responses)
-    mock_client.__aenter__.return_value = mock_client
-    mock_client.__aexit__.return_value = None
-
-    with patch("httpx.AsyncClient", return_value=mock_client):
-        await _ensure_janus_mountpoint(1, 1, 50000, 50001, pin=pin)
-
-    # First call created mountpoint, so janus_pin is recorded
-    assert _mountpoint_pins[1]["janus_pin"] == pin
-
-    # Second call: Janus reports "already exists"
-    second_responses = [
-        AsyncMock(
-            status_code=200, json=lambda: {"janus": "success", "data": {"id": 101}}
-        ),
-        AsyncMock(
-            status_code=200, json=lambda: {"janus": "success", "data": {"id": 201}}
-        ),
-        AsyncMock(
-            status_code=200,
-            json=lambda: {
-                "janus": "success",
-                "plugindata": {
-                    "data": {
-                        "error_code": 456,
-                        "error": "Mountpoint already exists",
-                    }
-                },
-            },
-        ),
-        AsyncMock(status_code=200, json=lambda: {"janus": "success"}),
-    ]
-
-    mock_client2 = AsyncMock()
-    mock_client2.post = AsyncMock(side_effect=second_responses)
-    mock_client2.__aenter__.return_value = mock_client2
-    mock_client2.__aexit__.return_value = None
-
-    with patch("httpx.AsyncClient", return_value=mock_client2):
-        await _ensure_janus_mountpoint(1, 1, 50000, 50001, pin=pin)
-
-    # Check that NO 'destroy' request was sent for mountpoint 1 because pin matched!
-    for call in mock_client2.post.call_args_list:
-        body = call.kwargs.get("json", {}).get("body", {})
-        assert body.get("request") != "destroy"
-
-
-@pytest.mark.anyio
-async def test_unknown_janus_pin_never_destroys_live_mountpoint():
-    responses = [
-        AsyncMock(status_code=200, json=lambda: {"data": {"id": 100}}),
-        AsyncMock(status_code=200, json=lambda: {"data": {"id": 200}}),
-        AsyncMock(
-            status_code=200,
-            json=lambda: {
-                "plugindata": {"data": {"error_code": 456, "error": "already exists"}}
-            },
-        ),
-        AsyncMock(status_code=200),
-    ]
-    client = AsyncMock()
-    client.__aenter__.return_value = client
-    client.post.side_effect = responses
-    with (
-        patch("httpx.AsyncClient", return_value=client),
-        pytest.raises(HTTPException) as error,
-    ):
-        await _ensure_janus_mountpoint(1, 1, 50000, 50001, pin="new-pin")
-    assert error.value.status_code == 409
-    requests = [
-        call.kwargs.get("json", {}).get("body", {}).get("request")
-        for call in client.post.call_args_list
-    ]
-    assert requests.count("create") == 1
-    assert "destroy" not in requests
 
 
 @pytest.mark.anyio
@@ -526,9 +419,9 @@ async def test_session_cleanup_on_stop_and_release(mock_db_session, operator_tok
             "remote_input_stream_stop",
             new=AsyncMock(return_value={"result": "stopped"}),
         ),
-        patch(
-            "app.routers.video_control._destroy_janus_mountpoint", new=AsyncMock()
-        ) as mock_destroy,
+        patch.object(
+            media_orchestrator_client, "stop_session_for_sn", AsyncMock()
+        ) as stop,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -543,7 +436,9 @@ async def test_session_cleanup_on_stop_and_release(mock_db_session, operator_tok
 
             # Cache was cleared and destroy was called
             assert 1 not in _mountpoint_pins
-            mock_destroy.assert_called_once_with(1)
+            stop.assert_awaited_once()
+            assert stop.await_args is not None
+            assert stop.await_args.kwargs["lease_id"] == "lease-cleanup-1"
 
 
 @pytest.mark.anyio
@@ -573,9 +468,9 @@ async def test_stream_stop_idempotent_on_conflict_or_timeout(
             "remote_input_stream_stop",
             side_effect=exc,
         ),
-        patch(
-            "app.routers.video_control._destroy_janus_mountpoint", new=AsyncMock()
-        ) as mock_destroy,
+        patch.object(
+            media_orchestrator_client, "stop_session_for_sn", AsyncMock()
+        ) as stop,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -589,4 +484,6 @@ async def test_stream_stop_idempotent_on_conflict_or_timeout(
             assert resp.json()["result"] == "stopped"
 
             assert 1 not in _mountpoint_pins
-            mock_destroy.assert_called_once_with(1)
+            stop.assert_awaited_once()
+            assert stop.await_args is not None
+            assert stop.await_args.kwargs["lease_id"] == "lease-idem-1"

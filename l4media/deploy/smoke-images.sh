@@ -48,6 +48,6 @@ for host,port in [("janus",7088),("ingress",9100)]:
 "${docker_cmd[@]}" run --rm --network "$prefix" --env-file "$temp/synthetic.env" \
     -v "$root/ingress/tests:/tests:ro" "$runner" \
     python /tests/test_media_lifecycle.py ingress 9100 janus 7088
-"${docker_cmd[@]}" run --rm --network "$prefix" \
+"${docker_cmd[@]}" run --rm --network "$prefix" --env-file "$temp/synthetic.env" \
     -v "$root/ingress/tests:/tests:ro" "$runner" \
     python /tests/test_ingress_regression.py ingress 9000 9100

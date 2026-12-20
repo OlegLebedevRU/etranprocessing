@@ -49,18 +49,18 @@
  │                                            │ расшифрованный поток L4RTP/1               │
  │                                            ▼                                            │
  │   ┌─────────────────────────────────────────────────────────────────────────────────┐   │
- │   │ [l4media-ingress] (Чистый C, epoll, non-blocking)                               │   │
+ │   │ [l4media-ingress] (Python и нативный C, epoll)                               │   │
  │   │  • 1. Парсинг преамбулы: Magic "L4RT" + ver 0x01 + SN устройства                │   │
- │   │  • 2. Валидация по таблице маршрутизации (routes.conf / Dynamic Memory Table)   │   │
+ │   │  • 2. Валидация по таблице маршрутизации (аренда и поколение)   │   │
  │   │  • 3. Декапсуляция кадров: Type 0x01 (RTP) и 0x02 (RTCP)                        │   │
  │   │  • 4. HTTP Control & Stats API (Порт :9100) — маршруты и метрики                │   │
  │   └───────────────────┬────────────────────────────────────────┬────────────────────┘   │
  │                       │                                        │                        │
- │     RTP (UDP :6000)   │                      RTCP (UDP :6001)  │                        │
+ │     RTP (UDP пары)   │                      RTCP (UDP пары)  │                        │
  │                       ▼                                        ▼                        │
  │   ┌─────────────────────────────────────────────────────────────────────────────────┐   │
  │   │ [l4media-janus] (Janus WebRTC Gateway)                                          │   │
- │   │  • janus.plugin.streaming: RTP Mountpoints (H.264, PT 96)                       │   │
+ │   │  • janus.plugin.streaming принимает поток по параметрам сессии                   │   │
  │   │  • Core APIs: HTTP :8088 (/janus), WS :8188, Admin :7088 (/admin)               │   │
  │   │  • WebRTC подсистема: ICE, DTLS-SRTP шифрование медиапотоков                    │   │
  │   └────────────────────────────────────────┬────────────────────────────────────────┘   │
@@ -93,9 +93,8 @@
 | Порт / Протокол | Сервис | Описание и назначение | Доступ |
 |---|---|---|---|
 | **`9000/TCP`** | `l4media-ingress` | Декапсулированный поток L4RTP/1 от Nginx к Ingress. | Только `l4media-nginx`. |
-| **`9100/TCP`** | `l4media-ingress` | **Control & Stats API** (GET/PUT/DELETE `/routes`, `/stats`). | `menubuilder-backend`. |
-| **`6000/UDP`** | `l4media-janus` | Приём RTP видеоданных Mountpoint 1. | Только `l4media-ingress`. |
-| **`6001/UDP`** | `l4media-janus` | Приём RTCP данных Mountpoint 1. | Только `l4media-ingress`. |
+| **`9100/TCP`** | `l4media-ingress` | API сессий, `/stats/{sn}`, `/health`, `/ready` | MenuBuilder и IoT |
+| **`6010–6201/UDP`** | `l4media-janus` | 96 пар RTP/RTCP для автоматической выдачи. Совместимый клиент v1 может запросить явную пару. | ingress |
 | **`8088/TCP`** | `l4media-janus` | Janus HTTP REST API (`/janus`). | `menubuilder-backend`. |
 | **`8188/TCP`** | `l4media-janus` | Janus WebSockets API (сигнализация WebRTC). | Браузеры (напрямую или через WSS). |
 | **`7088/TCP`** | `l4media-janus` | Janus Admin/Monitor API (`/admin`). | `menubuilder-backend` (`admin_secret`). |
@@ -142,50 +141,15 @@ ffmpeg.exe -hide_banner -f gdigrab -framerate 8 -i desktop -an ^
 
 ---
 
-## 5. Способы интеграции с MenuBuilder
+## 5. Управление видео
 
-1. **Подключение сетей:**
-   ```bash
-   docker network connect user1_default l4media-ingress
-   docker network connect user1_default l4media-janus
-   ```
-2. **Паттерн 1: Статические маунтпоинты (Alpha-MVP):**
-   * Фиксированный `mountpoint 1` в `janus.plugin.streaming.jcfg` (videoport=6000, videortcpport=6001).
-   * Статический маршрут в `/etc/l4media/routes.conf`.
-   * Фронтенд напрямую запрашивает mountpoint 1 через Janus WebSocket.
-3. **Паттерн 2: Укреплённый On-Demand Media Lifecycle API (L4D-08A):**
-   * Единая точка оркестрации: `POST http://l4media-ingress:9100/api/v1/media/sessions/start`.
-   * Атомарное создание mountpoint в Janus и маршрута в Ingress с компенсирующей очисткой при ошибках.
-   * Идемпотентность по `session_id` и `operation_id` (детерминированный повторный ответ без дублирования ресурсов).
-   * Защита от конфликта сессий устройства (409 Conflict `session_busy`).
-   * Service Authentication через заголовок `X-Media-Service-Token` или `Authorization: Bearer`.
-   * Автоматический watchdog по `ttl_sec` и периодическая reconciliation orphan-маунтпоинтов и маршрутов.
-   * Остановка: `POST http://l4media-ingress:9100/api/v1/media/sessions/<session_id>/stop`.
-4. **Паттерн 3: Защищённый WSS прокси через Nginx:**
-   * Проксирование WebSockets Janus через `/janus-ws` основного Nginx MenuBuilder (:443) с авторизацией по сессионным JWT cookie оператора.
+[Гибридный ingress](README.md) принимает только сессионные изменения. IoT и MenuBuilder вызывают API по внутренней сети с сервисным токеном. Точка Janus проверяется по идентификатору, PIN, RTP/RTCP, codec, PT и fmtp. Прямое создание и удаление точки из MenuBuilder исключено. При несовпадении владельца удаление запрещено. Неуспешная очистка резервирует пару до повторной сверки. Внешние клиенты используют прежние протоколы L4RTP/1 и WebRTC.
 
----
+## 6. Контракты
 
-## 6. On-Demand Media Lifecycle API (v1)
-
-### 6.1. Эндпоинты
-
-| Метод | Путь | Назначение | Авторизация |
-|---|---|---|---|
-| `POST` | `/api/v1/media/sessions/start` | Старт сессии (Janus mountpoint + Ingress route). Идемпотентный. | Service Token |
-| `GET` | `/api/v1/media/sessions/{session_id}` | Статус сессии, свежесть RTP/RTCP, счётчики и тайминги. | Service Token |
-| `POST` | `/api/v1/media/sessions/{session_id}/stop` | Остановка сессии, освобождение портов, удаление mountpoint/route. | Service Token |
-| `POST` | `/api/v1/media/reconcile` | Принудительная сверка и удаление orphan mountpoints и routes. | Service Token |
-| `GET` | `/api/v1/media/metrics` | Агрегированные технические и аудит-метрики. | Service Token |
-| `GET` | `/api/v1/openapi.json` | Машиночитаемая спецификация OpenAPI 3.0.3. | Публичный |
-
-### 6.2. Гарантии контракта
-1. **Идемпотентность:** Повторный вызов `start` с тем же `session_id` возвращает `200 OK` с теми же параметрами подключения. Повторный вызов `stop` (или `stop` для отсутствующей сессии) возвращает `200 OK` с `state: "stopped"`.
-2. **Взаимное исключение устройств:** Для одного серийного номера (`sn`) одновременно может быть активна только одна сессия. Попытка открыть параллельную сессию отклоняется кодом `409 Conflict` (`session_busy`).
-3. **Compensating Rollback:** При ошибке создания mountpoint в Janus или сбое таблицы маршрутов Ingress любые частично созданные ресурсы немедленно уничтожаются, исключая утечку портов.
-4. **Watchdog & Reconciliation:** Сессии с истекшим `ttl_sec` автоматически завершаются демоном. Каждые 60 секунд фоновый процесс reconciliation зачищает любые зависшие mountpoint в Janus и маршруты в Ingress, не затрагивая статические ресурсы.
-
----
+- [v1](ingress/openapi.json) обслуживает совместимый путь H.264. Запуск, продление и остановка проходят через API сессий.
+- [v2](ingress/openapi-v2.json), [камера](ingress/openapi-camera-v1.json) и [v3](ingress/openapi-v3.json) используют путь `/api/v2/media`. Единственный заголовок `X-L4-Camera-Contract` со значением `siplite-camera/1.0.0` или `X-L4-Media-Contract` со значением `l4-media/3.0.0` выбирает расширение. При отсутствии обоих действует v2.
+- Capabilities читает кэш фоновой проверки. POST start проверяет запрошенный формат. Повторный stop идемпотентен. После истечения аренды продление закрыто. Просмотр маршрутов доступен через GET, запись вне сессии запрещена.
 
 ## 7. Архивация технических подробностей и управление хранением (L4D-15C-MEDIA)
 
@@ -196,7 +160,7 @@ ffmpeg.exe -hide_banner -f gdigrab -framerate 8 -i desktop -an ^
    * `media_stream_samples`: Периодические технические семплы медиапотока (битрейт, fps, rtp/rtcp-пакеты, переданные байты, джиттер, потери пакетов, rtt, разрешение кадра).
    * `media_quality_events`: Технические события качества сессии (деградация потока, всплески потерь, заморозки кадров, запросы ключевых кадров, адаптация битрейта).
 2. **Горячие данные (STRICT HOT INVARIANT — никогда не удаляются архиватором):**
-   * Таблицы маршрутизации Ingress (`routes.conf`, dynamic routing table).
+   * Таблицы маршрутизации Ingress (активные сессии).
    * Сводные строки и метаданные завершённых сессий (`tb_media_session_summaries`: `session_id`, `sn`, `duration`, `final_rtp_packets`, `final_bytes`, `stop_reason`).
    * Активные медиапотоки и данные, необходимые для активного обслуживания и реконсиляции (`POST /api/v1/media/reconcile`).
 3. **Граница трёх полных месяцев (Retention Boundary):**

@@ -65,7 +65,7 @@ flowchart LR
 
 1. Оператор проходит авторизацию; BFF проверяет разрешения и принадлежность устройства организации.
 2. UI получает состояние агента/источники, берет аренду `scope=stream`.
-3. **Подготовка медиаканала (Route-before-Start):** UI запрашивает сессию `POST /api/v1/video/{device_id}/session`. BFF регистрирует ingress route (`PUT /routes/{sn}`) и подготавливает Janus mountpoint с PIN. Маршрут и Janus готовы принимать UDP-дейтаграммы до старта энкодера.
+3. **Подготовка медиаканала.** UI вызывает `POST /api/v1/video/{device_id}/session`. BFF проверяет полномочия и аренду, обращается к API сессий ingress и возвращает параметры просмотра. Точкой Janus управляет ingress.
 4. **Запуск энкодера на терминале:** UI запрашивает старт выбранного источника `POST /devices/{id}/stream/start`. app1 валидирует аренду (идемпотентно: повторный start для того же источника возвращает `already_running` с сохранением действующего `stream_instance_id`), отсылает ctl `stream_start`; l4desk проверяет политику и запускает FFmpeg.
 5. Первые же RTP/RTCP-дейтаграммы (IDR/SPS/PPS) от FFmpeg через leo4proxy и ingress мгновенно попадают в готовый Janus mountpoint (0 unrouted пакетов). UI выполняет Janus `watch` и обмен SDP/ICE; браузер сразу декодирует ключевой кадр без 2-секундного ожидания.
 6. Для ввода нужна аренда со scope `input`, desktop-источник и разрешенная локальная политика. Камера всегда view-only. Команды ввода обогащаются контекстом active lease (`desktop_id`, `stream_instance_id`), координаты нормализуются к диапазону `0..65535`. Оверлей ввода в UI блокирует отправку событий мыши (`sendMove`), если активен режим камеры или трансляция не в режиме `desktop`, а обработчик `wheel` использует непассивный слушатель `{ passive: false }`, исключая ошибки в консоли браузера.
@@ -115,8 +115,8 @@ flowchart LR
 | leo4proxy → media Nginx | mTLS/TCP, контейнер `:8443`; host port `${L4MEDIA_PORT:-8443}` | Не HTTP, не RTSP, не WebRTC от терминала |
 | media Nginx → ingress | TCP `:9000` | Уже расшифрованный L4RTP/1; только доверенная сеть |
 | BFF → ingress | HTTP `:9100` | Маршруты и статистика; не публичный API |
-| ingress → Janus | UDP, отдельная пара RTP/RTCP на слот устройства | Janus принимает исходный H.264 без транскодирования |
-| BFF → Janus | Внутренний HTTP Janus API | Создание Streaming Plugin mountpoint |
+| ingress → Janus | UDP, пара RTP/RTCP на сессию | Janus принимает согласованный формат без транскодирования |
+| ingress → Janus Admin | Внутренний HTTP | Проверка, создание и удаление точки Streaming |
 | UI ↔ Janus | Публичный endpoint signaling через reverse proxy | WebSocket/Janus JSON, JSEP/ICE; URL возвращает BFF |
 | Janus ↔ браузер | ICE, DTLS-SRTP; Compose публикует UDP `20000–20100` | Медиа не проходит через BFF; диапазон не равен гарантированной емкости |
 | BFF ↔ app1 | Внутренние HTTP REST + WS | Доверенный сервисный контекст, не browser API key |
@@ -150,10 +150,10 @@ sequenceDiagram
   rect rgb(235, 248, 255)
     Note over UI,J: ЭТАП 1: Route-before-Start (подготовка маршрута и медиасервера)
     UI->>BFF: POST /api/v1/video/{device_id}/session
-    BFF->>In: PUT /routes/{sn}?rtp=...&rtcp=...
-    In-->>BFF: 200 OK (маршрут готов)
-    BFF->>J: create session → ensure mountpoint(id, PIN)
-    J-->>BFF: mountpoint ready (идемпотентное переиспользование)
+    BFF->>In: Получить или подготовить медиасессию
+    In->>J: Сверить или создать точку Streaming
+    J-->>In: Параметры точки
+    In-->>BFF: Параметры просмотра сессии
     BFF-->>UI: mountpoint_id, sn, janus_ws, session_ttl_sec, pin
   end
 
@@ -184,7 +184,7 @@ sequenceDiagram
 
 В реализации **Route-before-Start** сессия просмотра и маршрут в ingress регистрируются **до** отправки команды `stream_start` агенту. Первые RTP-пакеты от FFmpeg сразу попадают в зарегистрированный динамический маршрут (`unrouted_packets` = 0), а Janus получает начальный IDR-кадр без 2-секундного ожидания следующего GOP. При ошибке запуска на терминале в UI срабатывает безопасный откат: закрытие сессии Janus, освобождение аренды и очистка состояния плеера.
 
-`POST /api/v1/video/{device_id}/session` — подготовка ресурса просмотра и настройка маршрута, а не запуск FFmpeg. BFF проверяет устройство/организацию/разрешение и состояние аренды app1. PIN mountpoint сохраняется в кэше с привязкой к `device_id` и `lease_id`/`stream_instance_id`, исключая деструктивное пересоздание mountpoint при повторном открытии или подключении viewer.
+`POST /api/v1/video/{device_id}/session` подготавливает просмотр. BFF сверяет доступ к устройству, организацию и аренду в app1. Повторный зритель получает параметры существующей сессии без пересоздания точки.
 
 В `janusClient.ts` используется WebSocket subprotocol Janus, отдельные session/handle/transaction IDs, trickle ICE и keepalive каждые 25 с. PeerConnection сейчас настроен с Google STUN, **без TURN**. STUN помогает обнаружить адрес, но не ретранслирует медиа; для сетей с заблокированным UDP нужен проверенный relay-сценарий. Локальный callback `streaming` вызывается после отправки SDP answer/start, до подтверждения декодированного кадра — его нельзя использовать как единственную метрику успешного просмотра.
 
@@ -235,7 +235,7 @@ app1 при отзыве stream/input-аренды публикует stop бе�
 
 #### 2.3.1. Кодек и ожидания Janus
 
-Сейчас backend создает RTP mountpoint с `video=true`, `audio=false`, `videopt=96`, `videocodec=h264`, `videofmtp="profile-level-id=42e01f;packetization-mode=1"`. Это заявка на constrained-baseline/Level 3.1 с non-interleaved packetization; Janus **не перекодирует** неподходящий H.264 под эту заявку.
+Ingress задаёт кодек, PT и fmtp при создании точки Janus. В старом профиле рабочего стола используется H.264 с PT 96. Для согласованных сессий параметры определяются дескриптором.
 
 В локальном генераторе FFmpeg (`tools/l4desk/src/ffmpeg_cmdline.c`) профиль кодирования H.264 строго зафиксирован флагами: `-profile:v baseline -level 3.1 -x264-params bframes=0:force-cfr=1 -keyint_min %d -sc_threshold 0 -pix_fmt yuv420p`, что гарантирует полное соответствие заявке Janus `profile-level-id=42e01f;packetization-mode=1`. Профиль `default` задает 25 fps и 2 Мбит/с, `low` — 15 fps и 800 Кбит/с; фиксированный GOP равен `fps * 2` с отключенной вставкой внеплановых смен сцен (`-sc_threshold 0`).
 
@@ -274,21 +274,13 @@ offset  size  значение
 
 #### 2.3.3. Маршрутизация и ее пределы
 
-```text
-slot      = device_id % VIDEO_PORT_SLOTS
-rtp_port  = VIDEO_PORT_BASE + 2 * slot
-rtcp_port = rtp_port + 1
-mountpoint_id — идентификатор ресурса Janus для устройства
-SN        — ключ маршрута ingress
-```
+Ingress резервирует свободную пару портов для сессии. Для совместимого v1 портал может предложить пару по device_id. При конфликте ingress отклоняет запрос. Автоматический пул содержит 96 пар в диапазоне 6010–6201. Количество доступных пар видно в `GET /ready`. Предельное число TCP-подключений и пропускная способность сети проверяются отдельно.
 
-BFF делает `PUT /routes/{sn}?rtp={rtp_port}&rtcp={rtcp_port}` на control port ingress; состояние читает через `GET /stats`. Модификация маршрута не запускает encoder. Modulo-распределение допускает коллизии разных device_id, то есть само по себе не обеспечивает изоляцию видеопотоков. Нужен уникальный allocator с владением и освобождением слотов.
-
-Пределы текущего ingress: 128 клиентов, 512 маршрутов, приемный буфер 128 KiB на клиента, idle timeout 120 с. Они не означают достижимые 128 полноскоростных потоков при заданных ресурсах: требуется нагрузочное измерение CPU/RAM/сети и числа Janus-зрителей. Динамические маршруты и mountpoint необходимо восстанавливать после рестартов соответствующих компонентов.
+Для адресной диагностики используется `GET /stats/{sn}`. Маршрут привязан к действующей сессии. Подготовка маршрута сама по себе не запускает энкодер.
 
 #### 2.3.4. RTCP и задержка
 
-Текущий туннель переносит RTCP **от отправителя к Janus**. Наличие порта RTCP и кадра `0x02` не доказывает обратный путь Janus → encoder. Browser RTCP/PLI/NACK до Janus не превращается автоматически в запрос IDR на FFmpeg. Регулярный GOP и повтор SPS/PPS потому особенно важны при позднем подключении и после переключения.
+Ingress отправляет RTCP издателя через отдельный UDP-сокет. Ответы Janus возвращаются в тот же TCP-канал кадрами типа `0x02`. Для передачи обратной связи энкодеру нужна поддержка принимающей стороны на терминале. Подробнее см. [RTCP feedback](../l4media/README.md#rtcp-feedback).
 
 TCP дает упорядоченную доставку, но при потере сегмента задерживает последующие пакеты — head-of-line blocking. Он не гарантирует «реальное время»: возможны рост очереди и устаревшее изображение без потери байтов. Для low-latency режима нужны ограниченные буферы, метрика возраста кадра и восстановление на ключевом кадре. Нельзя произвольно удалять байты из уже сформированного TCP-потока: отброс должен происходить на границе кадров/пакетов в контролируемой очереди с учетом декодируемости.
 
@@ -372,7 +364,7 @@ BFF передает `X-Internal-Service-Key`, `X-Org-Id` и контекст `X
 | Статус start | В BFF есть compatibility fallback, возвращающий `running` без терминального подтверждения | Legacy-ответ не равен ACK агента и не доказывает живой поток; явно маркировать степень подтверждения |
 | Статус ingress | Накопленный `rtp_packets` и общая активность соединения | Keepalive может поддерживать активность без нового кадра. Нужны `last_rtp_at` и дельты, затем browser decode stats |
 | H.264 | **Устранено [R1].** FFmpeg строго зафиксирован на Baseline Level 3.1 под SDP Janus | Исключены ошибки несовместимости профилей H.264 в WebRTC декодерах браузеров |
-| PIN и mountpoint | **Устранено [R6].** В BFF PIN привязан к `device_id` и `lease_id`/`stream_instance_id`; Janus mountpoint переиспользуется идемпотентно | Исключены конфликты и сброс mountpoint при повторном открытии сессии или подключении viewer |
+| PIN и mountpoint | Ingress проверяет параметры точки при восстановлении. BFF проверяет доступ к просмотру и соответствие сессии аренде. |
 | Порядок старта (Route-before-Start) | **Устранено [R6].** UI запрашивает сессию (маршрут ingress + mountpoint) ДО отправки `stream_start` агенту | Первые IDR-кадры не теряются в `unrouted_packets`; задержка первого кадра сокращена до sub-second |
 | Идемпотентность start/stop | **Устранено [R5].** В `app1` реализована идемпотентность `stream_start` (`already_running`) и `stream_stop` (`already_stopped`) | Исключены ошибки 409 Conflict и сброс `stream_instance_id` при повторных запросах/ретраях; lease синхронизируется с `stream_event` |
 | Самовосстановление FFmpeg | **Устранено [R4].** В `l4desk` замкнут recovery-loop с backoff, jitter и лимитом 5 попыток за 10 мин | Сбой процесса FFmpeg или stall автоматически восстанавливается без ручного вмешательства; stop отменяет перезапуск |
@@ -509,13 +501,13 @@ flowchart LR
 
 | Источник | Что проверять при обновлении документа |
 |---|---|
-| [MenuBuilder video API](../MenuBuilder/backend/app/routers/video.py) | Формула портов, route API, mountpoint/PIN, session/status, аренда |
+| [MenuBuilder video API](../MenuBuilder/backend/app/routers/video.py) | Доступ к устройству, проверка аренды и вызов API сессий |
 | [MenuBuilder control BFF](../MenuBuilder/backend/app/routers/video_control.py) | Permission/tenant/lease, DTO REST/WS, fallback, проксирование |
 | [IoT client BFF](../MenuBuilder/backend/app/services/iot_client.py) | Внутренние URL, identity headers, WS URL |
 | [Browser Janus client](../MenuBuilder/frontend/src/api/janusClient.ts) | JSEP/ICE, STUN/TURN, lifecycle и keepalive |
 | [MenuBuilder configuration](../MenuBuilder/backend/app/config.py) | Настройки endpoint/портов/TTL, без чтения секретов окружения |
 | [l4media compose](../l4media/compose.yaml) | Сети, контейнеры, port publishing, resource limits |
-| [l4media ingress](../l4media/ingress/src/l4media_ingress.c) | Wire parsing, duplicate SN, маршруты, counters/limits |
+| [Нативный ingress](../l4media/ingress/src/engine.c) и [координатор](../l4media/ingress/app/service.py) | Транспорт, управление сессиями и счётчики |
 | [l4media nginx](../l4media/nginx/) и [Janus config](../l4media/janus/) | TLS termination, management/signaling exposure, ICE/RTP настройки |
 | [l4desk](../tools/l4desk/) | `src\ctl_protocol.c`, MQTT lifecycle, supervisor FFmpeg, inventory/policy/input |
 | [leo4proxy](../tools/leo4proxy/) | RTP tunnel framing, SChannel и соединения; отдельно MQTT tunnel |

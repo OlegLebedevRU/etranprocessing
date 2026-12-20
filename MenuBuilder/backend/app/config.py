@@ -169,7 +169,6 @@ class Settings(BaseSettings):
 
     # L4media Video Surveillance
     l4media_ingress_url: str = "http://l4media-ingress:9100"
-    l4media_janus_url: str = "http://l4media-janus:8088/janus"
     l4media_service_token: str = ""
     video_port_base: int = 6000
     video_port_slots: int = 50

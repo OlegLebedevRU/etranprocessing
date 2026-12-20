@@ -1,8 +1,6 @@
-import contextlib
 import logging
 import secrets
 import time
-import uuid
 from typing import Any
 
 import httpx
@@ -88,7 +86,7 @@ def get_or_create_mountpoint_pin(
             return str(cached["pin"])
 
         # If a pin is already active for this mountpoint (viewer or reconnect)
-        if (not cached.get("lease_id") and not lease_id) or cached.get("janus_pin"):
+        if not cached.get("lease_id") and not lease_id:
             if stream_instance_id and not cached.get("stream_instance_id"):
                 cached["stream_instance_id"] = stream_instance_id
             if owner_user_id and not cached.get("owner_user_id"):
@@ -128,68 +126,6 @@ def clear_mountpoint_pin(
             _mountpoint_pins.pop(mountpoint_id, None)
         return
     _mountpoint_pins.pop(mountpoint_id, None)
-
-
-async def _destroy_janus_mountpoint(mountpoint_id: int) -> None:
-    cached = _mountpoint_pins.get(mountpoint_id)
-    if cached and cached.get("lease_id"):
-        logger.warning(
-            "Skipping Janus mountpoint %d teardown: active for lease %s",
-            mountpoint_id,
-            cached.get("lease_id"),
-        )
-        return
-
-    clear_mountpoint_pin(mountpoint_id)
-    janus_url = settings.l4media_janus_url.rstrip("/")
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            tx1 = uuid.uuid4().hex
-            resp1 = await client.post(
-                janus_url, json={"janus": "create", "transaction": tx1}
-            )
-            if resp1.status_code != 200:
-                return
-            data1 = resp1.json()
-            session_id = data1.get("data", {}).get("id")
-            if not session_id:
-                return
-            try:
-                tx2 = uuid.uuid4().hex
-                resp2 = await client.post(
-                    f"{janus_url}/{session_id}",
-                    json={
-                        "janus": "attach",
-                        "plugin": "janus.plugin.streaming",
-                        "transaction": tx2,
-                    },
-                )
-                if resp2.status_code != 200:
-                    return
-                data2 = resp2.json()
-                handle_id = data2.get("data", {}).get("id")
-                if not handle_id:
-                    return
-
-                tx3 = uuid.uuid4().hex
-                await client.post(
-                    f"{janus_url}/{session_id}/{handle_id}",
-                    json={
-                        "janus": "message",
-                        "transaction": tx3,
-                        "body": {"request": "destroy", "id": mountpoint_id},
-                    },
-                )
-                logger.info("Janus mountpoint %d destroyed", mountpoint_id)
-            finally:
-                with contextlib.suppress(Exception):
-                    tx_dest = uuid.uuid4().hex
-                    await client.post(
-                        f"{janus_url}/{session_id}",
-                        json={"janus": "destroy", "transaction": tx_dest},
-                    )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to destroy Janus mountpoint %d: %s", mountpoint_id, exc)
 
 
 def get_device_ports(device_id: int) -> tuple[int, int]:
@@ -246,200 +182,10 @@ async def _verify_device_access(
     return terminal
 
 
-async def _ensure_ingress_route(sn: str, rtp_port: int, rtcp_port: int) -> None:
-    url = f"{settings.l4media_ingress_url.rstrip('/')}/routes/{sn}"
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.put(url, params={"rtp": rtp_port, "rtcp": rtcp_port})
-            if resp.status_code >= 400:
-                logger.error(
-                    "l4media-ingress route error for %s: %d %s",
-                    sn,
-                    resp.status_code,
-                    resp.text,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"Ошибка настройки маршрута ingress: {resp.text}",
-                )
-    except httpx.RequestError as exc:
-        logger.error("Failed to connect to l4media-ingress at %s: %s", url, exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Недоступен сервис l4media-ingress: {exc}",
-        ) from exc
-
-
-async def _ensure_janus_mountpoint(
-    mountpoint_id: int,
-    device_id: int,
-    rtp_port: int,
-    rtcp_port: int,
-    pin: str | None = None,
-) -> None:
-    janus_url = settings.l4media_janus_url.rstrip("/")
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            tx1 = uuid.uuid4().hex
-            resp1 = await client.post(
-                janus_url, json={"janus": "create", "transaction": tx1}
-            )
-            if resp1.status_code != 200:
-                logger.error(
-                    "Janus create session error: %d %s", resp1.status_code, resp1.text
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"Ошибка создания сессии Janus: {resp1.text}",
-                )
-            data1 = resp1.json()
-            session_id = data1.get("data", {}).get("id")
-            if not session_id:
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Не получен session_id от Janus",
-                )
-
-            try:
-                tx2 = uuid.uuid4().hex
-                resp2 = await client.post(
-                    f"{janus_url}/{session_id}",
-                    json={
-                        "janus": "attach",
-                        "plugin": "janus.plugin.streaming",
-                        "transaction": tx2,
-                    },
-                )
-                if resp2.status_code != 200:
-                    logger.error(
-                        "Janus attach plugin error: %d %s",
-                        resp2.status_code,
-                        resp2.text,
-                    )
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail=f"Ошибка подключения плагина Janus streaming: {resp2.text}",
-                    )
-                data2 = resp2.json()
-                handle_id = data2.get("data", {}).get("id")
-                if not handle_id:
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="Не получен handle_id плагина Janus streaming",
-                    )
-
-                tx3 = uuid.uuid4().hex
-                req_body: dict[str, Any] = {
-                    "request": "create",
-                    "type": "rtp",
-                    "id": mountpoint_id,
-                    "name": f"device-{device_id}",
-                    "description": f"Camera stream for device {device_id}",
-                    "video": True,
-                    "audio": False,
-                    "videoport": rtp_port,
-                    "videortcpport": rtcp_port,
-                    "videopt": 96,
-                    "videocodec": "h264",
-                    "videofmtp": "profile-level-id=42e01f;packetization-mode=1",
-                }
-                if pin:
-                    req_body["pin"] = pin
-                resp3 = await client.post(
-                    f"{janus_url}/{session_id}/{handle_id}",
-                    json={"janus": "message", "transaction": tx3, "body": req_body},
-                )
-                if resp3.status_code != 200:
-                    logger.error(
-                        "Janus create mountpoint error: %d %s",
-                        resp3.status_code,
-                        resp3.text,
-                    )
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail=f"Ошибка вызова Janus create mountpoint: {resp3.text}",
-                    )
-                data3 = resp3.json()
-                plugindata = data3.get("plugindata", {}).get("data", {})
-                err_code = plugindata.get("error_code") if plugindata else None
-                err_str = str(plugindata.get("error", "")) if plugindata else ""
-
-                is_already_exists = False
-                if data3.get("janus") == "error":
-                    err_code = data3.get("error", {}).get("code")
-                    err_reason = str(data3.get("error", {}).get("reason", ""))
-                    if (
-                        "already exists" in err_reason.lower()
-                        or "occupied" in err_reason.lower()
-                        or err_code == 456
-                    ):
-                        is_already_exists = True
-                    else:
-                        raise HTTPException(
-                            status_code=status.HTTP_502_BAD_GATEWAY,
-                            detail=f"Janus error ({err_code}): {err_reason}",
-                        )
-                elif err_code or err_str:
-                    is_already_exists = (
-                        err_code == 456
-                        or "already exists" in err_str.lower()
-                        or "occupied" in err_str.lower()
-                    )
-                    if not is_already_exists:
-                        logger.error(
-                            "Janus streaming plugin error: %s (%s)", err_str, err_code
-                        )
-                        raise HTTPException(
-                            status_code=status.HTTP_502_BAD_GATEWAY,
-                            detail=f"Janus plugin error: {err_str}",
-                        )
-
-                if is_already_exists:
-                    cached_janus_pin = _mountpoint_pins.get(mountpoint_id, {}).get(
-                        "janus_pin"
-                    )
-                    if pin and cached_janus_pin == pin:
-                        logger.info(
-                            "Mountpoint %d already exists in Janus with matching pin, reusing",
-                            mountpoint_id,
-                        )
-                    elif not pin:
-                        logger.info(
-                            "Mountpoint %d already exists in Janus, reusing",
-                            mountpoint_id,
-                        )
-                    else:
-                        logger.warning(
-                            "Mountpoint %d already exists with different/unknown pin; refusing replacement",
-                            mountpoint_id,
-                        )
-                        raise HTTPException(
-                            status_code=409,
-                            detail="Действующий видеопоток нельзя заменить при подключении зрителя",
-                        )
-                else:
-                    if mountpoint_id in _mountpoint_pins:
-                        _mountpoint_pins[mountpoint_id]["janus_pin"] = pin
-                    logger.info(
-                        "Mountpoint %d created successfully in Janus", mountpoint_id
-                    )
-            finally:
-                with contextlib.suppress(Exception):
-                    tx_dest = uuid.uuid4().hex
-                    await client.post(
-                        f"{janus_url}/{session_id}",
-                        json={"janus": "destroy", "transaction": tx_dest},
-                    )
-    except httpx.RequestError as exc:
-        logger.error("Failed to connect to l4media-janus at %s: %s", janus_url, exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Недоступен сервис l4media-janus: {exc}",
-        ) from exc
-
-
 async def _get_ingress_status(sn: str) -> dict[str, Any]:
-    url = f"{settings.l4media_ingress_url.rstrip('/')}/stats"
+    from urllib.parse import quote
+
+    url = f"{settings.l4media_ingress_url.rstrip('/')}/stats/{quote(sn, safe='')}"
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(url)
@@ -459,16 +205,22 @@ async def _get_ingress_status(sn: str) -> dict[str, Any]:
             detail=f"Недоступен сервис l4media-ingress: {exc}",
         ) from exc
 
-    raw_sessions = data.get("sessions", [])
-    matching_sessions: list[dict[str, Any]] = []
-    if isinstance(raw_sessions, list):
-        matching_sessions = [
-            s for s in raw_sessions if isinstance(s, dict) and s.get("sn") == sn
-        ]
-    elif isinstance(raw_sessions, dict) and sn in raw_sessions:
-        matching_sessions = [raw_sessions[sn]]
-
-    if not matching_sessions:
+    best = data.get("session")
+    if not isinstance(best, dict) or best.get("sn") != sn:
+        # Older deployments and test clients return the collection envelope.
+        sessions = data.get("sessions", [])
+        if isinstance(sessions, dict):
+            best = sessions.get(sn)
+        else:
+            best = (
+                next(
+                    (s for s in sessions if isinstance(s, dict) and s.get("sn") == sn),
+                    None,
+                )
+                if isinstance(sessions, list)
+                else None
+            )
+    if not isinstance(best, dict) or best.get("sn", sn) != sn:
         return {
             "streaming": False,
             "rtp_packets": 0,
@@ -482,13 +234,6 @@ async def _get_ingress_status(sn: str) -> dict[str, Any]:
             "media_state": "disconnected",
         }
 
-    best = min(
-        matching_sessions,
-        key=lambda s: (
-            s.get("idle_sec") is None,
-            s.get("idle_sec") if s.get("idle_sec") is not None else 999999,
-        ),
-    )
     idle = best.get("idle_sec")
     last_rtp = best.get("last_rtp_at")
     last_act = best.get("last_activity")
@@ -652,107 +397,72 @@ async def create_video_session(
     mountpoint_id = device_id
 
     session_id = stream_instance_id or lease_id or f"sess-video-{device_id}"
-    if settings.l4desk_session_orchestration_enabled:
-        from app.services.media_orchestrator_client import (
-            MediaOrchestratorError,
-            MediaSessionNotFoundError,
-            media_lease_deadline,
-        )
-
-        try:
-            lease_deadline = media_lease_deadline(lease_info.get("expires_at"))
-            media_res = None
-            # Route-before-start uses the lease ID; after start the provider
-            # also exposes a stream ID. Both refer to the same authorized lease.
-            for candidate in dict.fromkeys([session_id, lease_id]):
-                if not candidate:
-                    continue
-                try:
-                    existing = await media_orchestrator_client.get_session_health(
-                        candidate
-                    )
-                except MediaSessionNotFoundError:
-                    continue
-                if existing.get("state") in ("active", "starting"):
-                    if (
-                        existing.get("sn") != terminal.sn
-                        or existing.get("device_id") != device_id
-                        or existing.get("mountpoint_id") != mountpoint_id
-                    ):
-                        raise HTTPException(
-                            status_code=409, detail="Media session identity mismatch"
-                        )
-                    media_res = existing
-                    break
-            if media_res is None:
-                if contract_version == 3:
-                    raise HTTPException(
-                        409, detail={"code": "publisher_route_unavailable"}
-                    )
-                media_res = await media_orchestrator_client.start_session(
-                    session_id=session_id,
-                    operation_id=f"op-media-{device_id}-{session_id}",
-                    sn=terminal.sn,
-                    device_id=device_id,
-                    pin=pin,
-                    rtp_port=rtp_port,
-                    rtcp_port=rtcp_port,
-                    ttl_sec=600,
-                    lease_expires_at=lease_deadline,
-                )
-            response = VideoSessionResponse(
-                mountpoint_id=int(media_res.get("mountpoint_id") or mountpoint_id),
-                sn=str(media_res.get("sn") or terminal.sn),
-                janus_ws=str(media_res.get("janus_ws") or "/janus-ws"),
-                session_ttl_sec=int(media_res.get("ttl_sec") or 600),
-                pin=media_res.get("pin"),
-            )
-            if contract_version == 3:
-                return JSONResponse(
-                    dict(
-                        response.model_dump(),
-                        stream_instance_id=stream_instance_id,
-                        resolved_codec="h264",
-                    )
-                )
-            return response
-        except MediaOrchestratorError as media_err:
-            # The orchestrator owns this mountpoint. A fallback must never
-            # bypass its conflict/unavailability by destroying live viewers.
-            raise HTTPException(
-                status_code=media_err.status_code,
-                detail="Не удалось подключиться к управляемой медиасессии",
-            ) from media_err
-
-    if contract_version == 3:
-        cached = _mountpoint_pins.get(device_id) or {}
-        if (
-            cached.get("janus_pin") != pin
-            or cached.get("stream_instance_id") != stream_instance_id
-        ):
-            raise HTTPException(409, detail={"code": "publisher_route_unavailable"})
-    else:
-        await _ensure_ingress_route(terminal.sn, rtp_port, rtcp_port)
-        await _ensure_janus_mountpoint(
-            mountpoint_id, device_id, rtp_port, rtcp_port, pin=pin
-        )
-
-    response = VideoSessionResponse(
-        mountpoint_id=mountpoint_id,
-        sn=terminal.sn,
-        janus_ws="/janus-ws",
-        session_ttl_sec=600,
-        pin=pin,
+    from app.services.media_orchestrator_client import (
+        MediaOrchestratorError,
+        MediaSessionNotFoundError,
+        media_lease_deadline,
     )
-    if contract_version == 3:
-        return JSONResponse(
-            dict(
-                response.model_dump(),
-                stream_instance_id=stream_instance_id,
-                resolved_codec="h264",
+
+    try:
+        lease_deadline = media_lease_deadline(lease_info.get("expires_at"))
+        media_res = None
+        # Route-before-start uses the lease ID; after start the provider
+        # also exposes a stream ID. Both refer to the same authorized lease.
+        for candidate in dict.fromkeys([session_id, lease_id]):
+            if not candidate:
+                continue
+            try:
+                existing = await media_orchestrator_client.get_session_health(candidate)
+            except MediaSessionNotFoundError:
+                continue
+            if existing.get("state") in ("active", "starting"):
+                if (
+                    existing.get("sn") != terminal.sn
+                    or existing.get("device_id") != device_id
+                    or existing.get("mountpoint_id") != mountpoint_id
+                ):
+                    raise HTTPException(
+                        status_code=409, detail="Media session identity mismatch"
+                    )
+                media_res = existing
+                break
+        if media_res is None:
+            if contract_version == 3:
+                raise HTTPException(409, detail={"code": "publisher_route_unavailable"})
+            media_res = await media_orchestrator_client.start_session(
+                session_id=session_id,
+                operation_id=f"op-media-{device_id}-{session_id}",
+                sn=terminal.sn,
+                device_id=device_id,
+                pin=pin,
+                rtp_port=rtp_port,
+                rtcp_port=rtcp_port,
+                ttl_sec=600,
+                lease_expires_at=lease_deadline,
             )
+        response = VideoSessionResponse(
+            mountpoint_id=int(media_res.get("mountpoint_id") or mountpoint_id),
+            sn=str(media_res.get("sn") or terminal.sn),
+            janus_ws=str(media_res.get("janus_ws") or "/janus-ws"),
+            session_ttl_sec=int(media_res.get("ttl_sec") or 600),
+            pin=media_res.get("pin"),
         )
-    return response
+        if contract_version == 3:
+            return JSONResponse(
+                dict(
+                    response.model_dump(),
+                    stream_instance_id=stream_instance_id,
+                    resolved_codec="h264",
+                )
+            )
+        return response
+    except MediaOrchestratorError as media_err:
+        # The orchestrator owns this mountpoint. A fallback must never
+        # bypass its conflict/unavailability by destroying live viewers.
+        raise HTTPException(
+            status_code=media_err.status_code,
+            detail="Не удалось подключиться к управляемой медиасессии",
+        ) from media_err
 
 
 @router.get(

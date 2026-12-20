@@ -319,7 +319,7 @@ $$\text{RAM}_{480p} = \text{RAM}_{720p} \approx 18 + N \times 1.0 + M \times 2.0
    - *Рекомендация:* увеличить параметр `video_port_slots` до 250 (порты 6000–6499).
 
 3. **Лимит клиентов в Ingress (`MAX_CLIENTS = 128`):**
-   - В `l4media/ingress/src/l4media_ingress.c` задана константа `MAX_CLIENTS 128`.
+   - В `l4media/ingress/src/engine.c` задана константа `MAX_CLIENTS 128`.
    - Сервер корректно отсекает 129-е подключение.
    - *Рекомендация:* для масштабирования на парки в 500+ киосков увеличить `MAX_CLIENTS` до 1024 и настроить `ulimit -n 65535` в Dockerfile.
 

@@ -1,6 +1,16 @@
 # l4media
 
-## Camera media-v3 preparation (not deployed)
+## Hybrid ingress · 2026-12-20
+
+The [implementation](../../l4media/ingress/app/main.py) runs one Python worker
+for session APIs, Redis and Janus. The [native module](../../l4media/ingress/src/engine.c)
+owns TCP framing, RTP, RTCP, connection epochs and monotonic route expiry.
+MenuBuilder and IoT use session APIs. Static routes and direct route writes
+have been removed. Each image needs a digest before startup.
+See the [handoff](../tasks/active/2026-12-20-l4media-optimization.md) for tests
+and remaining release checks. Older deployment notes below are historical.
+
+## Historical camera media-v3 preparation
 
 [Ingress preparation](../../l4media/docs/camera-media-v3-preparation.md) adds v3
 monotonic active deadlines and camera-only TLS route-generation fencing without
@@ -118,8 +128,8 @@ disconnect/idle/stop требует раздельной оценки lease, ing
 - [compose.yaml](../../compose.yaml) — локальная orchestration reference, не доказательство runtime.
 
 ## Проверка
-C unit-тесты (`tests/test_ingress_unit.c`) исполняются автоматически в Dockerfile (`make test`).
-Python regression suite `tests/test_ingress_regression.py` (6 сценариев).
+В Dockerfile выполняются C-тесты RTCP, pytest и проверки контракта через `make hybrid-test`.
+Приёмка с реальным Janus и Redis описана в [README](../../l4media/README.md).
 Подробно [video contract](../contracts/video-streaming.md).
 
 ## Актуальный статус реализации (Шаг 4)
@@ -132,7 +142,7 @@ Python regression suite `tests/test_ingress_regression.py` (6 сценариев
 ## Источники и актуальность
 - Authoritative docs: [E2E](../../docs/etran_arch-video-remote-desktop-e2e.md),
   [media](../../docs/etran_arch-l4media-streaming-architecture.md).
-- Code references: l4media_ingress.c, ingress/Makefile, janus.jcfg, nginx.conf.
+- Code references: ingress/src/engine.c, ingress/app, ingress/Makefile, janus.jcfg, nginx.conf.
 - Актуализировано: 2026-09-11, реализация Шага 4, деплой на 87.242.100.34.
 - Обновить при: ingress protocol/routes, Janus/ICE, TLS trust boundary или deployment.
 

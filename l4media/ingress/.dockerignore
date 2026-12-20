@@ -4,7 +4,10 @@
 !src/**
 !tests/
 !tests/**
-!routes.conf
+!app/
+!app/*.py
+!pyproject.toml
+!uv.lock
 !openapi.json
 !openapi-v2.json
 !openapi-camera-v1.json

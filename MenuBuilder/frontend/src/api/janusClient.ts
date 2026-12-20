@@ -25,6 +25,12 @@ export interface VideoReceiveStats {
   sourceTimestamp?: number;
   bytesReceived?: number;
   codec?: string;
+  nackCount?: number;
+  pliCount?: number;
+  firCount?: number;
+  freezeCount?: number;
+  totalFreezesDuration?: number;
+  jitter?: number;
 }
 
 export class JanusStreamingClient {
@@ -304,12 +310,34 @@ export class JanusStreamingClient {
     });
   }
 
+  private sample?: {
+    pc: RTCPeerConnection;
+    until: number;
+    result: Promise<VideoReceiveStats | null>;
+  };
+
   public async getVideoReceiveStats(): Promise<VideoReceiveStats | null> {
-    if (!this.pc || this.isDestroyed) return null;
-    const reports = await this.pc.getStats();
+    const pc = this.pc;
+    if (!pc || this.isDestroyed) return null;
+    const now = performance.now();
+    if (this.sample?.pc !== pc || this.sample.until <= now) {
+      const sample = { pc, until: Infinity, result: this.collectVideoStats(pc) };
+      this.sample = sample;
+      try {
+        return await sample.result;
+      } finally {
+        sample.until = performance.now() + 100;
+      }
+    }
+    return this.sample.result;
+  }
+
+  private async collectVideoStats(pc: RTCPeerConnection): Promise<VideoReceiveStats | null> {
+    const reports = await pc.getStats();
+    if (this.pc !== pc || this.isDestroyed) return null;
     let video: VideoReceiveStats | null = null;
     reports.forEach((report) => {
-      const inbound = report as RTCStats & {
+      const inbound = report as RTCInboundRtpStreamStats & {
         kind?: string;
         mediaType?: string;
         framesDecoded?: number;
@@ -330,6 +358,9 @@ export class JanusStreamingClient {
           .find(source => source.source === inbound.ssrc);
         video = { framesDecoded: inbound.framesDecoded ?? 0, framesReceived: inbound.framesReceived, timestamp: inbound.timestamp,
           packetsLost: inbound.packetsLost, packetsReceived: inbound.packetsReceived,
+          nackCount: inbound.nackCount, pliCount: inbound.pliCount, firCount: inbound.firCount,
+          freezeCount: inbound.freezeCount, totalFreezesDuration: inbound.totalFreezesDuration,
+          jitter: inbound.jitter,
           ssrc: inbound.ssrc, sourceRtpTimestamp: source?.rtpTimestamp, sourceTimestamp: source?.timestamp,
           bytesReceived: inbound.bytesReceived, codec: inbound.codecId ? reports.get(inbound.codecId)?.mimeType : undefined };
       }
@@ -338,6 +369,7 @@ export class JanusStreamingClient {
   }
 
   public async stop(): Promise<void> {
+    this.sample = undefined;
     if (this.isDestroyed) return;
     this.isDestroyed = true;
     this.cancelOpening?.();

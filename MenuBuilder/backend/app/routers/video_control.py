@@ -37,9 +37,7 @@ from app.database import async_session, get_db
 from app.models_l4desk import L4DeskRemoteSession
 from app.repositories.l4desk_repository import L4DeskRepository
 from app.routers.video import (
-    _destroy_janus_mountpoint,
     _get_ingress_status,
-    _mountpoint_pins,
     _verify_device_access,
     clear_mountpoint_pin,
     create_video_session,
@@ -1417,10 +1415,6 @@ async def stop_device_stream(
             )
         stop_confirmed_at = datetime.now(UTC)
         clear_mountpoint_pin(device_id, lease_id=lease_id)
-        if body and body.destroy_mountpoint:
-            cached = _mountpoint_pins.get(device_id)
-            if not cached or cached.get("lease_id") == lease_id:
-                await _destroy_janus_mountpoint(device_id)
 
         repo = L4DeskRepository(db)
         active_sess = await repo.get_active_session_by_terminal_id(terminal.id)
@@ -1499,10 +1493,6 @@ async def stop_device_stream(
             )
         ):
             clear_mountpoint_pin(device_id, lease_id=lease_id)
-            if body and body.destroy_mountpoint:
-                cached = _mountpoint_pins.get(device_id)
-                if not cached or cached.get("lease_id") == lease_id:
-                    await _destroy_janus_mountpoint(device_id)
             repo = L4DeskRepository(db)
             active_sess = await repo.get_active_session_by_terminal_id(terminal.id)
             if (
@@ -1837,9 +1827,7 @@ async def release_device_control_lease(
     )
     clear_mountpoint_pin(device_id, lease_id=lease_id)
     if destroy_mountpoint:
-        cached = _mountpoint_pins.get(device_id)
-        if not cached or cached.get("lease_id") == lease_id:
-            await _destroy_janus_mountpoint(device_id)
+        await _stop_active_media_session(terminal.sn, lease_id, None)
     repo = L4DeskRepository(db)
     active_sess = await repo.get_active_session_by_terminal_id(terminal.id)
     if isinstance(active_sess, L4DeskRemoteSession):

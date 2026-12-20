@@ -9,7 +9,7 @@ name: l4media
 services:
   nginx:
     logging: *etran-logging
-    image: dev-leo4-ru.cr.cloud.ru/etran/l4media-nginx@sha256:039760bddf1a0ce6e663c7f5c959c6a8a9345852b7398e8f590b6e0783e1880d
+    image: ${L4MEDIA_NGINX_IMAGE:?Expected repository@sha256 digest}
     container_name: l4media-nginx
     restart: unless-stopped
     ports:
@@ -29,7 +29,7 @@ services:
 
   ingress:
     logging: *etran-logging
-    image: ${L4MEDIA_INGRESS_IMAGE:-dev-leo4-ru.cr.cloud.ru/etran/l4media-ingress@sha256:4ae0ef4e4080abb3ce8fd06f16ac3283d7a731111a5d5e8961f40fb3a370c057}
+    image: ${L4MEDIA_INGRESS_IMAGE:?Expected repository@sha256 digest}
     container_name: l4media-ingress
     restart: unless-stopped
     environment:
@@ -40,10 +40,9 @@ services:
       - L4MEDIA_HEVC_ENABLED=${L4MEDIA_HEVC_ENABLED:-0}
       - L4MEDIA_CAMERA_CONTRACT_ENABLED=${L4MEDIA_CAMERA_CONTRACT_ENABLED:-0}
       - L4MEDIA_SOURCE_REVISION=${L4MEDIA_SOURCE_REVISION:-unknown}
-      - ROUTES_FILE=/etc/l4media/routes.conf
+      - L4MEDIA_CAMERA_BUFFER_MS=${L4MEDIA_CAMERA_BUFFER_MS:-0}
+      - L4MEDIA_CAMERA_BUFFER_BYTES=${L4MEDIA_CAMERA_BUFFER_BYTES:-0}
       - REDIS_URL=${L4MEDIA_REDIS_URL}
-    volumes:
-      - ./ingress/routes.conf:/etc/l4media/routes.conf:ro
     deploy:
       resources:
         limits:
@@ -56,7 +55,7 @@ services:
 
   janus:
     logging: *etran-logging
-    image: ${L4MEDIA_JANUS_IMAGE:-dev-leo4-ru.cr.cloud.ru/l4media-janus@sha256:93265665a92482ec1de2c9571a08d27c87b1dee06efc000f717ed42dfe2438ae}
+    image: ${L4MEDIA_JANUS_IMAGE:?Expected repository@sha256 digest}
     container_name: l4media-janus
     restart: unless-stopped
     environment:
@@ -75,32 +74,6 @@ services:
     networks:
       - l4media_net
       - user1_default
-
-  archive-worker:
-    logging: *etran-logging
-    image: python:3.14-slim
-    container_name: l4media-archive-worker
-    restart: unless-stopped
-    working_dir: /app
-    environment:
-      - L4MEDIA_ARCHIVE_WORKER_ENABLED=${L4MEDIA_ARCHIVE_WORKER_ENABLED:-false}
-      - L4MEDIA_ARCHIVE_DRY_RUN=${L4MEDIA_ARCHIVE_DRY_RUN:-false}
-      - L4MEDIA_ARCHIVE_VOLUME_ROOT=${L4MEDIA_ARCHIVE_VOLUME_ROOT:-/mnt/l4desk-archive}
-      - L4MEDIA_HOT_TELEMETRY_DIR=${L4MEDIA_HOT_TELEMETRY_DIR:-/var/lib/l4media/telemetry}
-      - PYTHONUNBUFFERED=1
-    volumes:
-      - .:/app:ro
-      - ${L4MEDIA_ARCHIVE_VOLUME_ROOT:-/mnt/l4desk-archive}:${L4MEDIA_ARCHIVE_VOLUME_ROOT:-/mnt/l4desk-archive}
-      - ${L4MEDIA_HOT_TELEMETRY_DIR:-/var/lib/l4media/telemetry}:${L4MEDIA_HOT_TELEMETRY_DIR:-/var/lib/l4media/telemetry}
-    command: ["python3", "-m", "archive.worker"]
-    deploy:
-      resources:
-        limits:
-          memory: 128M
-    networks:
-      - l4media_net
-    profiles:
-      - archive
 
 networks:
   l4media_net:

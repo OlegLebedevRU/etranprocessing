@@ -1,4 +1,4 @@
-# Подпроект `l4media`: Серверный Alpha-MVP для видеостримов L4RTP/1 и WebRTC
+# l4media · L4RTP/1 и WebRTC
 
 Negotiated siplite camera reader, configuration and verification:
 [camera reader](../docs/etran_arch-siplite-camera-media-reader.md).
@@ -28,19 +28,19 @@ Negotiated siplite camera reader, configuration and verification:
                                       │ TCP (L4RTP/1 stream)
                                       ▼
   ┌────────────────────────────────────────────────────────────────────────┐
-  │ [l4media-ingress] (C, POSIX epoll, без внешних зависимостей)            │
+  │ [l4media-ingress] (Python 3.14 и C11, POSIX epoll)            │
   │   - Разбор преамбулы: "L4RT" + v0x01 + SN                             │
-  │   - Маршрутизация по SN (таблица routes.conf: SN -> RTP/RTCP порты)    │
-  │   - Декапсуляция кадров: type 0x01 (RTP) -> UDP 6000                   │
-  │                          type 0x02 (RTCP) -> UDP 6001                  │
+  │   - Маршрутизация по SN (активная сессия и пара RTP/RTCP)    │
+  │   - Кадр 0x01 → RTP на порт сессии Janus                              │
+  │   - Кадр 0x02 → RTCP на порт сессии Janus                             │
   │                          type 0x03 (Keepalive)                         │
   │   - Внутренний Control & Stats HTTP API (:9100)                        │
   └─────────────────┬──────────────────────────────────┬───────────────────┘
-                    │ UDP:6000 (RTP)                   │ UDP:6001 (RTCP)
+                    │ RTP (UDP)                        │ RTCP (UDP)
                     ▼                                  ▼
   ┌────────────────────────────────────────────────────────────────────────┐
   │ [l4media-janus] (Janus WebRTC Gateway)                                 │
-  │   - Mountpoint 1: RTP video ingest (H.264 / PT 96)                     │
+  │   - Streaming получает параметры точки от ingress                     │
   │   - WebRTC раздача (порты 20000-20100/udp для браузерных клиентов)     │
   │   - HTTP API (:8088), WebSocket (:8188), Admin API (:7088)             │
   └────────────────────────────────────────────────────────────────────────┘
@@ -75,8 +75,8 @@ Negotiated siplite camera reader, configuration and verification:
 | 2..3 | 2 байта | Length | Длина полезной нагрузки кадра (Big-Endian, uint16) |
 | 4..N | `len` | Payload | Исходный RTP/RTCP пакет (от ffmpeg) |
 
-- Кадры с типом `0x01` отправляются на `janus:<videoport>` (по умолчанию `6000/udp`).
-- Кадры с типом `0x02` отправляются на `janus:<videortcpport>` (по умолчанию `6001/udp`).
+- Кадры `0x01` отправляются на RTP-порт сессии.
+- Кадры `0x02` отправляются на RTCP-порт сессии.
 - Кадры `0x03` служат для поддержания активности соединения при паузах в видеопотоке.
 
 ---
@@ -85,7 +85,7 @@ Negotiated siplite camera reader, configuration and verification:
 
 ```text
 l4media/
-├── compose.yaml                 # Docker Compose стек l4media (nginx, ingress, janus, archive-worker)
+├── compose.yaml                 # Docker Compose стек l4media (nginx, ingress, janus)
 ├── pyproject.toml               # Конфигурация пакета l4media-archive, ruff, pyright, pytest
 ├── README.md                    # Руководство по запуску, деплою и тестированию
 ├── ARCHITECTURE.md              # Архитектура, порты, формат стрима, API и архивный контракт
@@ -109,19 +109,15 @@ l4media/
 │   ├── nginx.conf               # Корневой конфиг Nginx со stream {} блоком
 │   └── stream.conf              # Профиль TLS 1.2 Schannel и proxy_pass ingress:9000
 ├── ingress/
-│   ├── Dockerfile               # Двухэтапная сборка минимального C-бинарника (Alpine)
-│   ├── Makefile                 # Сборка gcc/musl с флагом -static
-│   ├── routes.conf              # Таблица маршрутизации SN -> RTP/RTCP
-│   ├── src/
-│   │   ├── l4media_ingress.c    # POSIX epoll ingress-сервер и HTTP control API
-│   │   └── media_lifecycle.h    # On-demand media lifecycle API, Janus orchestration, reconciliation
-│   └── tests/
-│       ├── test_ingress_regression.py
-│       ├── test_ingress_unit.c
-│       └── test_media_lifecycle.py
+│   ├── Dockerfile               # Образ Python с расширением CPython
+│   ├── Makefile                 # Сборка расширения и проверки Linux
+│   ├── app/                     # HTTP, аренда, Janus, Redis
+│   ├── src/                     # engine.c и python_module.c
+│   ├── spec/                    # Закреплённые версии контрактов
+│   └── tests/                   # Тесты ядра, HTTP и совместимости
 ├── janus/
 │   ├── janus.jcfg               # Конфигурация ядра Janus (nat_1_1, rtp_port_range)
-│   ├── janus.plugin.streaming.jcfg # Статический RTP mountpoint 1 (H.264)
+│   ├── janus.plugin.streaming.jcfg # Настройки плагина Streaming
 │   └── janus.transport.http.jcfg   # Настройка внутренних API 8088 и 7088
 └── deploy/
     ├── deploy.sh                # Идемпотентный скрипт сборки и деплоя на сервер
@@ -130,72 +126,29 @@ l4media/
 
 ---
 
-## 4. Запуск и деплой
+## 4. Гибридный ingress
 
-### 4.1. Автоматический деплой на сервер (`87.242.100.34`)
+В контейнере работает один процесс Uvicorn с одним worker. [FastAPI](ingress/app/main.py) обслуживает HTTP, [координатор](ingress/app/service.py) резервирует порты и сериализует изменения сессии, адаптеры [Janus](ingress/app/janus.py) и [Redis](ingress/app/store.py) используют асинхронный ввод-вывод. [Модуль CPython](ingress/src/python_module.c) освобождает GIL на всё время работы [цикла epoll](ingress/src/engine.c). Только этот поток меняет таблицу пересылки. Увеличение числа worker в контейнере недопустимо.
 
-Скрипт `deploy/deploy.sh` полностью автоматизирует процесс:
-1. Копирует файлы проекта в `~/l4media/` на сервере.
-2. Монтирует каноническую пару `dev.leo4.ru` от CA `iot.leo4.ru`; самоподписанные сертификаты не создаёт.
-3. Перед заменой nginx проверяет цепочку CA, DNS-имя, срок действия и соответствие закрытого ключа; ту же проверку выполняет entrypoint контейнера.
-4. Подтягивает выпущенные registry-образы и запускает проект без сборки на production. Штатный выпуск — builder → registry → production по immutable digest.
-5. Проверяет, что ни один внешний контейнер не был перезапущен.
+Команды установки, продления, отзыва и чтения счётчиков идут по внутренней паре сокетов `SOCK_SEQPACKET`. Одновременно отправлена максимум одна команда. Кадры проходят от TCP до UDP и обратно в C. У каждого издателя свой RTCP-сокет, у нового подключения своя эпоха. Таймер по монотонным часам прекращает передачу независимо от доступности Python. Закрытие управляющего канала останавливает движок. При штатном завершении сервис отзывает маршруты и пытается завершить сессии. После аварии восстановление проверяет запись Redis, привязки устройства и точки, дедлайн и фактический формат Janus. Для v3 дополнительно сверяется идентификатор загрузки ядра.
 
-```bash
-# Запуск с машины разработчика (Git Bash / Linux / macOS):
-SSH_KEY="d:/.ssh/id_ed25519" ./l4media/deploy/deploy.sh
-```
+`GET /health` показывает состояние процесса. `GET /ready` дополнительно учитывает последнюю проверку Janus, свободные пары портов и несохранённые переходы. Для диагностики одного источника служит `GET /stats/{sn}`. Поле `fresh_rtp` отражает успешную локальную отправку UDP. Декодирование проверяется у зрителя. В браузере замеры первого отображённого кадра доступны в Performance Timeline по именам `l4media.viewer.first-frame` и `l4media.publisher.first-frame`. Возраст кадра заполняется при наличии метки захвата.
 
-### 4.2. Проверка работоспособности (`check.sh`)
+Для Linux с GCC, make и uv выполнить в `ingress` команды `uv sync --frozen` и `uv run make test`. Для теста восстановления нужен локальный `redis-server`. Тесты запускают изолированное хранилище через Unix-сокет и имитируют ответы Janus. Проверка образов с реальным Streaming описана в [сценарии приёмки](ingress/tests/builder_smoke.py). Для неё требуются явные `L4MEDIA_JANUS_IMAGE` и `L4MEDIA_TEST_REDIS_IMAGE`. Запускать только в изолированной сети.
 
-```bash
-ssh -n -i d:\.ssh\id_ed25519 user1@87.242.100.34 "bash /home/user1/l4media/deploy/check.sh"
-```
+Для обычного запуска задать полный `repository@sha256:…` в каждой переменной `L4MEDIA_NGINX_IMAGE`, `L4MEDIA_INGRESS_IMAGE`, `L4MEDIA_JANUS_IMAGE` в приватном окружении стека. Сверить их с принятым релизом и эффективной моделью до пересоздания контейнеров через `sh deploy/verify-images.sh` из каталога стека. Согласовать значения с приватным override при каждой смене версии. Для архивного профиля подключить также `compose.archive.yaml` и задать `L4MEDIA_ARCHIVE_IMAGE`. Сборка и выпуск выполняются по [регламенту](../docs/ops_run-git-and-release-flow.md).
 
-Скрипт проверяет:
-- Слушающий TCP-порт `:8443` на хосте.
-- Логи всех трёх контейнеров (`l4media-nginx`, `l4media-ingress`, `l4media-janus`).
-- Маршруты в Ingress Control API (`curl http://127.0.0.1:9100/routes`).
-- Ответ Janus Gateway API (`curl http://janus:8088/janus/info`).
-- Отклонение неавторизованных подключений без клиентского сертификата.
+По умолчанию буфер ключевых кадров выключен. Для эксперимента на камерах одновременно задать `L4MEDIA_CAMERA_BUFFER_MS` и `L4MEDIA_CAMERA_BUFFER_BYTES` в пределах 1…2000 мс и 1…1048576 байт. Перед включением оценить память Janus для всего парка. Рабочий стол не использует этот буфер. Аренду выдаёт IoT. MenuBuilder проверяет доступ и вызывает только API сессий. Прямой записи в таблицу маршрутов нет.
 
----
+### Штатный выпуск
 
-## 5. Интеграция с MenuBuilder Backend
+По [регламенту](../docs/ops_run-beta-ci-cd.md) выпустить `l4media-ingress` с `--build-only`. Для проверки кандидата на builder задать `L4MEDIA_TEST_IMAGE`, `L4MEDIA_JANUS_IMAGE` и `L4MEDIA_TEST_REDIS_IMAGE` полными ссылками с digest и выполнить из корня checkout `python3 l4media/ingress/tests/builder_smoke.py`. Тест создаёт изолированную сеть и временные контейнеры. Затем запустить тот же компонент без `--build-only` на той же ревизии. Для изменений портала отдельно выпустить `menubuilder-backend` и `menubuilder-frontend`.
 
-Подпроект `l4media` изолирован в собственной сети `l4media_net`. Для интеграции с бэкендом административной панели MenuBuilder предусмотрены внутренние endpoint'ы:
+На production сверить итоговые образы, ID контейнеров соседних сервисов, ревизию, `/health`, `/ready` и согласованные возможности. Перенести принятые digest в конфигурацию постоянного запуска и повторить сверку без пересоздания стека. Во время перехода удалить прежнее монтирование статических маршрутов. Не запускать сборку на production. Для отката использовать предыдущий digest и совместимую конфигурацию.
 
-| Сервис | Адрес внутри сети | Протокол / Назначение |
-|---|---|---|
-| Ingress Control API | `http://l4media-ingress:9100/routes` | Управление маршрутами (GET/PUT/DELETE) |
-| Ingress Stats API | `http://l4media-ingress:9100/stats` | Метрики сессий, счётчики RTP/RTCP пакетов и байт |
-| Janus HTTP Gateway | `http://l4media-janus:8088/janus` | WebRTC сессии, SDP offer/answer |
-| Janus WebSocket | `ws://l4media-janus:8188` | Двунаправленный signaling для фронтенда |
-| Janus Admin API | `http://l4media-janus:7088/admin` | Динамическое создание/удаление mountpoint'ов |
+## 5. Интеграция с MenuBuilder
 
-### Подключение к сети MenuBuilder (`user1_default`)
-Для того чтобы `menubuilder-backend` мог обращаться к `l4media-ingress` и `l4media-janus`, выполните подключение:
-```bash
-docker network connect user1_default l4media-ingress
-docker network connect user1_default l4media-janus
-```
-
-### Примеры работы с Control API:
-```bash
-# Получить все активные маршруты:
-curl -s http://l4media-ingress:9100/routes
-
-# Добавить/изменить маршрут для терминала:
-curl -X PUT "http://l4media-ingress:9100/routes/a4b0000773c82116d210826?rtp=6000&rtcp=6001"
-
-# Удалить маршрут:
-curl -X DELETE "http://l4media-ingress:9100/routes/a4b0000773c82116d210826"
-
-# Получить текущую статистику активных трансляций:
-curl -s http://l4media-ingress:9100/stats
-```
-
----
+См. [контракты и жизненный цикл](ARCHITECTURE.md). Перед запуском источника требуется активная авторизованная сессия.
 
 ## 6. Приёмочный сценарий (Локальное тестирование на терминале)
 
@@ -230,7 +183,7 @@ sudo docker logs -f l4media-nginx
 # 2. Ingress лог: преамбула SN и статистика пересылки кадров
 sudo docker logs -f l4media-ingress
 
-# 3. Janus лог: приём RTP-пакетов mountpoint'ом 1
+# 3. Janus принимает RTP для активной медиасессии
 sudo docker logs -f l4media-janus
 
 # 4. Просмотр счётчиков через Control API:
@@ -249,7 +202,7 @@ sudo docker exec l4media-ingress curl -s http://127.0.0.1:9100/stats
   * `media_stream_samples`: высокообъёмные периодические технические метрики потока (битрейт, fps, rtp/rtcp-пакеты, переданные байты, джиттер, rtt, потери, геометрия кадра).
   * `media_quality_events`: дискретные события деградации качества сессий (packet loss spike, freeze, keyframe request).
 * **Горячие данные (STRICT HOT INVARIANT — никогда не удаляются):**
-  * Таблицы маршрутизации Ingress (`routes.conf`, dynamic routing table).
+  * Таблицы маршрутизации Ingress (только активные маршруты).
   * Сводные строки и метаданные сессий (`tb_media_session_summaries`: длительность, итоговые счётчики пакетов/байт, причина завершения, тайминги).
   * Активные видеопотоки и данные, необходимые для активного обслуживания и реконсиляции.
 * **Временной барьер (> 3 полных месяцев):**
@@ -287,12 +240,9 @@ python3 -m archive.cli check-retention --volume-root /mnt/l4desk-archive
 
 ---
 
-## 8. Известные ограничения Alpha-MVP
+## 8. Ограничения
 
-1. **Серверный TLS-сертификат**: Обязателен действующий `dev.leo4.ru` от CA `iot.leo4.ru`. Проверка цепочки, имени, срока и ключа блокирует запуск nginx при ошибке. IP меняет TCP-маршрут, сохраняя TLS-имя.
-2. **Статический Mountpoint**: В конфигурации зафиксирован один тестовый mountpoint `id = 1` (`rtp:6000`, `rtcp:6001`). Динамическое добавление mountpoint'ов через Janus Admin API планируется на этапе интеграции с MenuBuilder.
-3. **Control API без авторизации**: Порт `9100` открыт только внутри внутренней Docker-сети `l4media_net`. Прямой доступ из публичного интернета отсутствует.
-4. **Однонаправленный поток**: В alpha-версии реализована передача RTP и RTCP от терминала к серверу. Обратный feedback RTCP от Janus к терминалу не транслируется.
+Один контейнер обслуживает один набор маршрутов. При обновлении дождаться завершения сеансов. Пределы 128 клиентов и 96 стандартных пар портов требуют проверки под нагрузкой.
 
 ## Сертификат media: источник, обновление и защита от регрессии
 

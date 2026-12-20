@@ -136,7 +136,14 @@ class MediaOrchestratorClient:
             return MediaSessionNotFoundError(msg, detail=detail)
         if status_code == 502:
             return MediaJanusError(msg, detail=detail)
-        if status_code == 503:
+        if (
+            status_code == 503
+            and isinstance(detail, dict)
+            and (
+                detail.get("error") == "port_exhaustion"
+                or detail.get("code") == "port_exhaustion"
+            )
+        ):
             return MediaPortExhaustionError(msg, detail=detail)
         return MediaOrchestratorError(msg, status_code=status_code, detail=detail)
 

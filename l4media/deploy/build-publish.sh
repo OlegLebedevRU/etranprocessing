@@ -15,11 +15,8 @@ ingress="${REGISTRY_PREFIX}/l4media-ingress:${tag}"
 components=(ingress)
 case "${1:-}" in
     '')
-        janus_digest=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["janus"]["digest"])' "$root/deploy/baseline-images.json")
-        # The accepted Janus baseline is at the registry root, while ingress
-        # releases may use a namespace. Keep the baseline digest immutable.
-        janus="${JANUS_BASELINE_IMAGE:-${REGISTRY_PREFIX%%/*}/l4media-janus@${janus_digest}}"
-        [[ "$janus" == *@"$janus_digest" ]] || { echo 'Janus baseline digest mismatch' >&2; exit 2; }
+        janus="${L4MEDIA_JANUS_IMAGE:?Set the approved Janus release reference}"
+        [[ "$janus" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo 'Janus digest required' >&2; exit 2; }
         "${docker_cmd[@]}" pull "$janus"
         ;;
     --build-janus)

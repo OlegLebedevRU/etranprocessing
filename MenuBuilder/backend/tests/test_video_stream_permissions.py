@@ -458,6 +458,13 @@ async def test_stream_start_stop_events_matrix(
 async def test_video_session_pin_only_for_lease_holder(
     mock_db_session, operator_token, viewer_with_permission_token, monkeypatch
 ):
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.media_orchestrator_client import (
+        MediaSessionNotFoundError,
+        media_orchestrator_client,
+    )
+
     monkeypatch.setattr(
         "app.routers.video.settings.l4desk_session_orchestration_enabled", False
     )
@@ -470,6 +477,7 @@ async def test_video_session_pin_only_for_lease_holder(
         "lease": {
             "active": True,
             "lease_id": "lease-op-1",
+            "expires_at": (datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
             "scope": "stream",
             "owner_user_id": "op_user",
             "stream_instance_id": "stream-inst-42",
@@ -480,10 +488,16 @@ async def test_video_session_pin_only_for_lease_holder(
         patch.object(
             iot_client, "remote_input_status", new=AsyncMock(return_value=op_status)
         ),
-        patch("app.routers.video._ensure_ingress_route", new=AsyncMock()),
-        patch(
-            "app.routers.video._ensure_janus_mountpoint", new=AsyncMock()
-        ) as mock_janus_mp,
+        patch.object(
+            media_orchestrator_client,
+            "get_session_health",
+            AsyncMock(side_effect=MediaSessionNotFoundError()),
+        ),
+        patch.object(
+            media_orchestrator_client,
+            "start_session",
+            AsyncMock(side_effect=lambda **kw: kw),
+        ) as start,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -499,9 +513,9 @@ async def test_video_session_pin_only_for_lease_holder(
             assert data_op["pin"] is not None
             assert len(data_op["pin"]) > 0
 
-            # Verify pin was passed to _ensure_janus_mountpoint
-            mock_janus_mp.assert_called_once()
-            call_kwargs = mock_janus_mp.call_args.kwargs
+            start.assert_awaited_once()
+            assert start.await_args is not None
+            call_kwargs = start.await_args.kwargs
             assert call_kwargs.get("pin") == data_op["pin"]
 
             # 2. Viewer trying to create session while operator owns the lease -> 403
