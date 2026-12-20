@@ -1,14 +1,14 @@
 # l4media
 
-## Hybrid ingress · 2026-12-20
+## Hybrid ingress · production · 2026-12-20
 
 The [implementation](../../l4media/ingress/app/main.py) runs one Python worker
 for session APIs, Redis and Janus. The [native module](../../l4media/ingress/src/engine.c)
 owns TCP framing, RTP, RTCP, connection epochs and monotonic route expiry.
 MenuBuilder and IoT use session APIs. Static routes and direct route writes
 have been removed. Each image needs a digest before startup.
-See the [handoff](../tasks/active/2026-12-20-l4media-optimization.md) for tests
-and remaining release checks. Older deployment notes below are historical.
+See the [handoff](../tasks/completed/2026-12-20-l4media-optimization.md) for tests
+and production checks. Release b994c33 runs with Janus 1.4.7 and the session-only Streaming configuration from d75ae30. Older deployment notes below are historical.
 
 ## Historical camera media-v3 preparation
 
