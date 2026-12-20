@@ -15,6 +15,8 @@ media: {
 }
 
 nat: {
+	# Keep full ICE. Local browser mDNS names are unreachable from the gateway.
+	ignore_mdns = true
 	nice_debug = false
 	nat_1_1_mapping = "87.242.100.34"
 }
