@@ -6,6 +6,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings
 
 from app.jwt_public_key import DEFAULT_JWT_PUBLIC_KEY
+from app.schema_compatibility import REQUIRED_ALEMBIC_REVISION
 
 
 class Settings(BaseSettings):
@@ -220,7 +221,7 @@ class Settings(BaseSettings):
     l4desk_billing_enabled: bool = False
     l4desk_ui_enabled: bool = False
     schema_compatibility_check_enabled: bool = True
-    required_alembic_revision: str = "033"
+    required_alembic_revision: str = REQUIRED_ALEMBIC_REVISION
 
     # L4Desk Self-Registration & Security (L4D-05-MB)
     l4desk_registration_token_expire_hours: int = 24

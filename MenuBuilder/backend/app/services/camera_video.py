@@ -268,7 +268,16 @@ class NativeCameraVideo:
                 "media_health", await self.media.video_v2("health", identity)
             )
             verify_media_response(media, identity, descriptor)
-            return {**previous, "media": media, "result": "already_running"}
+            return {
+                **previous,
+                "media": media,
+                "result": "already_running",
+                **(
+                    {"media_channel": "camera"}
+                    if authority.get("media_channel") == "camera"
+                    else {}
+                ),
+            }
         stream_id = attempt_ids["stream_instance_id"]
         identity = media_identity(terminal.sn, lease_id, stream_id, descriptor)
         request = validate_video(
@@ -328,7 +337,16 @@ class NativeCameraVideo:
                 }.items()
             ):
                 refuse("camera_start_unconfirmed")
-            return {**state, "media": media, "codec_reason": admission["codec_reason"]}
+            return {
+                **state,
+                "media": media,
+                "codec_reason": admission["codec_reason"],
+                **(
+                    {"media_channel": "camera"}
+                    if authority.get("media_channel") == "camera"
+                    else {}
+                ),
+            }
         except Exception, asyncio.CancelledError:
             # One exact identity scopes compensation; never create another attempt.
             if attempted:

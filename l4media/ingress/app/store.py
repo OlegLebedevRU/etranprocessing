@@ -104,7 +104,7 @@ class Store:
                     continue
                 if s.active:
                     owners = await self.db.mget(
-                        "media:session-by-sn:" + s.sn, f"media:mountpoint:{s.mountpoint_id}"
+                        "media:session-by-sn:" + s.route, f"media:mountpoint:{s.mountpoint_id}"
                     )
                     if owners != [s.id, s.id] or not 0 < s.remaining <= 7200:
                         continue
@@ -116,9 +116,9 @@ class Store:
         if not self.db:
             return
         key = "media:session:" + s.id
-        sn = "media:session-by-sn:" + s.sn
+        sn = "media:session-by-sn:" + s.route
         mid = f"media:mountpoint:{s.mountpoint_id}"
-        route = "media:route:" + s.sn
+        route = "media:route:" + s.route
         try:
             async with asyncio.timeout(1.5), self.db.pipeline(transaction=True) as p:
                 await p.watch(key, sn, mid)

@@ -59,3 +59,29 @@ def test_inventory_rejects_repeated_sn(workdir, monkeypatch):
     (workdir / "inventory").write_text("a4b1000014c12345d201226\n" * 3)
     with pytest.raises(tank.TankError):
         tank.inventory()
+
+
+def test_six_independent_publishers(monkeypatch, workdir):
+    import json
+
+    monkeypatch.setattr(tank, "RUNS", workdir)
+    monkeypatch.setattr(tank, "running", lambda: True)
+    monkeypatch.setattr(tank.time, "time", lambda: NOW)
+    key = "b" * 32
+    (workdir / "current").write_text(key)
+    folder = workdir / key
+    folder.mkdir()
+    (folder / "meta.json").write_text(json.dumps({"mode": "both"}))
+    rows = [event("subscribed")] + [
+        event("sent", channel=c, elapsed=2, frames=41, packets=63, bytes=1000)
+        for c in ("camera", "screen")
+    ]
+    for n in (1, 2, 3):
+        (folder / f"{n}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    result = tank.status(key)
+    assert (result["online"], result["streaming"], result["state"]) == (3, 6, "streaming")
+    with (folder / "2.jsonl").open("a") as log:
+        log.write(json.dumps(event("accepted", kind="stream_stop", channel="screen")) + "\n")
+    assert tank.status(key)["streaming"] == 5
+    with pytest.raises(tank.TankError):
+        tank.launch(30, "camera")

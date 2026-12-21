@@ -135,3 +135,36 @@ async def test_keepalive_does_not_refresh_rtp(listener, monkeypatch):
                 while not (row := await wait_stats(e, "idle"))["keepalive_packets"]:
                     await asyncio.sleep(0.005)
             assert not row["fresh_rtp"] and row["media_state"] == "stale"
+
+
+@pytest.mark.asyncio
+async def test_two_channels_same_terminal(listener):
+    e = listener
+    with socket.socket(type=socket.SOCK_DGRAM) as camera, socket.socket(type=socket.SOCK_DGRAM) as screen:
+        for i, (udp, key) in enumerate(((camera, "unit"), (screen, "unit:desktop")), 1):
+            udp.bind(("127.0.0.1", 0))
+            udp.settimeout(1)
+            port = udp.getsockname()[1]
+            await e.change(
+                1,
+                key,
+                generation=i,
+                version=3,
+                camera=i == 1,
+                deadline=monotonic_ms() + 20000,
+                rtp=port,
+                rtcp=port,
+                ip="127.0.0.1",
+            )
+        frame = b"\1\0\0\1"
+        with (
+            socket.create_connection(("127.0.0.1", e.port), timeout=1) as first,
+            socket.create_connection(("127.0.0.1", e.port), timeout=1) as second,
+        ):
+            first.sendall(header("unit") + frame + b"A")
+            assert camera.recv(8) == b"A"
+            second.sendall(b"L4RT\2\1\0\4unit" + frame + b"B")
+            assert screen.recv(8) == b"B"
+            await e.change(2, "unit:desktop", generation=2)
+            first.sendall(frame + b"C")
+            assert camera.recv(8) == b"C"

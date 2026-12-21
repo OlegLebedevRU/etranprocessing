@@ -314,12 +314,14 @@ export async function acquireControlLease(
   deviceId: number,
   scope: "console" | "view" | "stream" | "input" = "input",
   ttlSec?: number,
-  sessionId?: string
+  sessionId?: string,
+  channel?: "desktop" | "camera"
 ): Promise<ControlLease> {
   const { data } = await client.post<ControlLease>(`/v1/video/devices/${deviceId}/control/lease`, {
     scope,
     ttl_sec: ttlSec,
     session_id: sessionId,
+    channel,
   }, { _retry: true, timeout: 10000 } as AxiosRequestConfig);
   return data;
 }
@@ -406,11 +408,11 @@ export async function getDeviceStreamState(deviceId: number): Promise<StreamStat
 }
 
 // The watch consumes presence and stream state together. Admission only needs presence.
-export async function getVideoWatchSnapshot(deviceId: number, presenceOnly: boolean) {
+export async function getVideoWatchSnapshot(deviceId: number, presenceOnly: boolean, channel?: "desktop" | "camera") {
   if (!presenceOnly) {
     const snapshot = await client.get<StreamStateResponse>(
       `/v1/video/devices/${deviceId}/stream/state`,
-      { params: { contract_version: 3, watch: true } },
+      { params: { contract_version: 3, watch: true, channel } },
     ).then(response => response.data).catch(() => null);
     if (snapshot?.agent) return snapshot;
     const control = await getControlStatus(deviceId).catch(() => null);

@@ -198,6 +198,10 @@ class L4DeskRemoteSession(Base):
     terminal_id: Mapped[int] = mapped_column(Integer, nullable=False)
     operation_id: Mapped[str] = mapped_column(String(128), nullable=False)
     correlation_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    media_channel: Mapped[str] = mapped_column(
+        String(12), nullable=False, server_default="exclusive"
+    )
+    provider_lease_id: Mapped[str | None] = mapped_column(String(36))
     provider_session_id: Mapped[str | None] = mapped_column(String(128), unique=True)
     requested_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
@@ -244,15 +248,30 @@ class L4DeskRemoteSession(Base):
             "state != 'active' OR active_at IS NOT NULL",
             name="l4desk_session_active_ck",
         ),
+        CheckConstraint(
+            "media_channel = 'exclusive' OR (session_type = 'video' AND media_channel IN ('camera','desktop') AND provider_lease_id IS NOT NULL)",
+            name="l4desk_session_channel_ck",
+        ),
         Index(
-            "l4desk_session_reservation_uq",
+            "l4desk_session_camera_uq",
             "terminal_id",
             unique=True,
             postgresql_where=text(
-                "state IN ('reserved', 'start_requested', 'active', 'stop_requested')"
+                "state IN ('reserved', 'start_requested', 'active', 'stop_requested') AND media_channel IN ('exclusive','camera')"
             ),
             sqlite_where=text(
-                "state IN ('reserved', 'start_requested', 'active', 'stop_requested')"
+                "state IN ('reserved', 'start_requested', 'active', 'stop_requested') AND media_channel IN ('exclusive','camera')"
+            ),
+        ),
+        Index(
+            "l4desk_session_desktop_uq",
+            "terminal_id",
+            unique=True,
+            postgresql_where=text(
+                "state IN ('reserved', 'start_requested', 'active', 'stop_requested') AND media_channel IN ('exclusive','desktop')"
+            ),
+            sqlite_where=text(
+                "state IN ('reserved', 'start_requested', 'active', 'stop_requested') AND media_channel IN ('exclusive','desktop')"
             ),
         ),
         Index("l4desk_session_tenant_time_ix", "tenant_id", "requested_at"),

@@ -120,7 +120,12 @@ async def _reconcile_stale_video_session(
         or active_session.session_type != "video"
     ):
         return active_session
-    status_data = await iot_client.remote_input_status(sn, org_id=org_id, user=user)
+    status_data = await iot_client.remote_input_status(
+        sn,
+        org_id=org_id,
+        user=user,
+        channel=active_session.media_channel,
+    )
     lease = status_data.get("lease") or {}
     stream = (status_data.get("agent") or {}).get("stream") or {}
     stream_id = str(
@@ -200,6 +205,7 @@ class ControlStatusResponse(BaseModel):
 
 
 class LeaseAcquireRequest(BaseModel):
+    channel: Literal["camera", "desktop"] | None = None
     scope: str = "input"
     ttl_sec: int | None = None
     session_id: str | None = None
@@ -701,7 +707,12 @@ async def acquire_device_control_lease(
         )
 
     repo = L4DeskRepository(db)
-    active_sess = await repo.get_active_session_by_terminal_id(terminal.id)
+    channel = body.channel if body and scope == "stream" else None
+    active_sess = (
+        await repo.get_active_session_by_terminal_id(terminal.id, channel=channel)
+        if channel
+        else await repo.get_active_session_by_terminal_id(terminal.id)
+    )
     active_sess = await _reconcile_stale_video_session(
         db,
         terminal_id=terminal.id,
@@ -754,6 +765,11 @@ async def acquire_device_control_lease(
         ttl_sec=ttl_sec,
         org_id=org_id,
         user=custom_user,
+        **(
+            {"channel": body.channel}
+            if body and body.channel and scope == "stream"
+            else {}
+        ),
     )
     lease_id = str(res["lease_id"])
     if scope == "console":
@@ -986,7 +1002,9 @@ async def start_device_stream(
     org_id = terminal.org_id if user.get("is_superuser") else resolve_org_id(user)
 
     repo = L4DeskRepository(db)
-    active_sess = await repo.get_active_session_by_terminal_id(terminal.id)
+    active_sess = await repo.get_active_session_by_terminal_id(
+        terminal.id, channel=body.mode
+    )
     active_sess = await _reconcile_stale_video_session(
         db,
         terminal_id=terminal.id,
@@ -1017,6 +1035,7 @@ async def start_device_stream(
             terminal.sn,
             org_id=org_id,
             user=user,
+            channel=body.mode,
             **camera_session_state_options(active_sess),
         )
         lease_info = status_data.get("lease") or {}
@@ -1060,6 +1079,7 @@ async def start_device_stream(
                 if resolved_id:
                     source_id = resolved_id
 
+    media_channel = "exclusive"
     extended = None
     prepared = None
     if body.mode == "camera":
@@ -1092,6 +1112,7 @@ async def start_device_stream(
                 else {}
             ),
         )
+        media_channel = extended.pop("media_channel", "exclusive")
     elif body.codec_policy is not None:
         if body.browser_codecs is None:
             raise HTTPException(422, detail={"code": "browser_capabilities_required"})
@@ -1100,8 +1121,10 @@ async def start_device_stream(
             terminal.sn,
             org_id=org_id,
             user=user,
+            channel=body.mode,
             **camera_session_state_options(active_sess),
         )
+        media_channel = (current.get("lease") or {}).get("media_channel", "exclusive")
         extended = await VideoContractOrchestrator(
             iot_client, media_orchestrator_client
         ).start(
@@ -1147,7 +1170,8 @@ async def start_device_stream(
                 if extended
                 else f"op-stream-{stream_inst_id}"
             )
-            set_mountpoint_stream_instance(device_id, stream_inst_id)
+            if not extended:
+                set_mountpoint_stream_instance(device_id, stream_inst_id)
             await repo.ensure_l4desk_terminal(
                 terminal_id=terminal.id,
                 tenant_id=terminal.org_id,
@@ -1176,12 +1200,16 @@ async def start_device_stream(
                     state="active",
                     active_at=opened_at,
                 )
+                session.media_channel = media_channel
+                session.provider_lease_id = lease_id
                 session.last_cursor = initial_metering_cursor(opened_at)
                 await db.commit()
             elif active_sess.provider_session_id != stream_inst_id:
                 # A deliberate source switch under one still-active provider
                 # epoch keeps its metering cursor and takes the new stream id.
                 active_sess.provider_session_id = stream_inst_id
+                active_sess.provider_lease_id = lease_id
+                active_sess.media_channel = media_channel
                 if camera_context or str(active_sess.operation_id).startswith(
                     "op-stream-v2-camera"
                 ):
@@ -1268,6 +1296,7 @@ async def start_device_stream(
                     terminal.sn,
                     org_id=org_id,
                     user=user,
+                    channel=body.mode,
                     **camera_result_state_options(extended),
                 )
                 stop = make_stop_command(terminal.sn, lease_id, snapshot)
@@ -1337,14 +1366,19 @@ async def stop_device_stream(
 
     status_data: dict[str, Any] | None = None
     active_before = await L4DeskRepository(db).get_active_session_by_terminal_id(
-        terminal.id
+        terminal.id, lease_id=body.lease_id if body else None
     )
     # Capture before STOP can close the local row or a new epoch can replace it.
     camera_context = camera_session_state_options(active_before)
     lease_id = body.lease_id if body else None
     if not lease_id:
         status_data = await load_video_status(
-            iot_client, terminal.sn, org_id=org_id, user=user, **camera_context
+            iot_client,
+            terminal.sn,
+            org_id=org_id,
+            user=user,
+            channel=getattr(active_before, "media_channel", None),
+            **camera_context,
         )
         lease_info = status_data.get("lease") or {}
         if not lease_info.get("active") or not lease_info.get("lease_id"):
@@ -1360,7 +1394,12 @@ async def stop_device_stream(
     ) and status_data is None:
         try:
             status_data = await load_video_status(
-                iot_client, terminal.sn, org_id=org_id, user=user, **camera_context
+                iot_client,
+                terminal.sn,
+                org_id=org_id,
+                user=user,
+                channel=getattr(active_before, "media_channel", None),
+                **camera_context,
             )
         except HTTPException:
             if settings.video_contract_v2_enabled or (
@@ -1417,7 +1456,9 @@ async def stop_device_stream(
         clear_mountpoint_pin(device_id, lease_id=lease_id)
 
         repo = L4DeskRepository(db)
-        active_sess = await repo.get_active_session_by_terminal_id(terminal.id)
+        active_sess = await repo.get_active_session_by_terminal_id(
+            terminal.id, lease_id=lease_id
+        )
         if (
             isinstance(active_before, L4DeskRemoteSession)
             and isinstance(active_sess, L4DeskRemoteSession)
@@ -1494,7 +1535,9 @@ async def stop_device_stream(
         ):
             clear_mountpoint_pin(device_id, lease_id=lease_id)
             repo = L4DeskRepository(db)
-            active_sess = await repo.get_active_session_by_terminal_id(terminal.id)
+            active_sess = await repo.get_active_session_by_terminal_id(
+                terminal.id, lease_id=lease_id
+            )
             if (
                 isinstance(active_before, L4DeskRemoteSession)
                 and isinstance(active_sess, L4DeskRemoteSession)
@@ -1586,12 +1629,15 @@ async def get_device_stream_state(
     user: dict[str, Any] = Depends(require_permission(PERMISSION_VIDEO_VIEW)),
     db: AsyncSession = Depends(get_db),
     watch: bool = False,
+    channel: Literal["desktop", "camera"] | None = None,
 ) -> StreamStateResponse:
     """Get presence stream state and ingress RTP status."""
     terminal = await _verify_device_access(device_id, user, db)
     org_id = terminal.org_id if user.get("is_superuser") else resolve_org_id(user)
     active_session = (
-        await L4DeskRepository(db).get_active_session_by_terminal_id(terminal.id)
+        await L4DeskRepository(db).get_active_session_by_terminal_id(
+            terminal.id, channel=channel
+        )
         if contract_version == 3
         else None
     )
@@ -1601,6 +1647,7 @@ async def get_device_stream_state(
             terminal.sn,
             org_id=org_id,
             user=user,
+            channel=channel or getattr(active_session, "media_channel", None),
             **camera_session_state_options(active_session),
         )
         if contract_version == 3
@@ -1608,7 +1655,18 @@ async def get_device_stream_state(
     )
     lease_info = status_data.get("lease") or {}
     stream_info = (status_data.get("agent") or {}).get("stream")
-    ingress_stats = None if watch else await _get_ingress_status(terminal.sn)
+    ingress_stats = (
+        None
+        if watch
+        else await _get_ingress_status(
+            terminal.sn
+            + (
+                ":desktop"
+                if getattr(active_session, "media_channel", None) == "desktop"
+                else ""
+            )
+        )
+    )
 
     # Stopped state of current epoch takes priority over stale running cache
     if (
@@ -1645,7 +1703,7 @@ async def keepalive_device_control_lease(
     org_id = terminal.org_id if user.get("is_superuser") else resolve_org_id(user)
     try:
         active_session = await L4DeskRepository(db).get_active_session_by_terminal_id(
-            terminal.id
+            terminal.id, lease_id=body.lease_id
         )
         camera_context = camera_session_state_options(active_session)
         needs_checkpoint = checkpoint_due(active_session, datetime.now(UTC))
@@ -1688,7 +1746,12 @@ async def keepalive_device_control_lease(
                 provider_status = {"agent": {"stream": stream}}
             elif include_video:
                 provider_status = await load_video_status(
-                    iot_client, terminal.sn, org_id=org_id, user=user, **camera_context
+                    iot_client,
+                    terminal.sn,
+                    org_id=org_id,
+                    user=user,
+                    channel=active_session.media_channel,
+                    **camera_context,
                 )
             descriptor = stream_descriptor(provider_status or {})
             if descriptor is not None:
@@ -1835,7 +1898,9 @@ async def release_device_control_lease(
     if destroy_mountpoint:
         await _stop_active_media_session(terminal.sn, lease_id, None)
     repo = L4DeskRepository(db)
-    active_sess = await repo.get_active_session_by_terminal_id(terminal.id)
+    active_sess = await repo.get_active_session_by_terminal_id(
+        terminal.id, lease_id=lease_id
+    )
     if isinstance(active_sess, L4DeskRemoteSession):
         await _close_local_session(
             db,

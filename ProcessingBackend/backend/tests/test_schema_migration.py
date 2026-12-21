@@ -47,14 +47,14 @@ SCHEMA_JSON_PATH = (
     / "shared"
     / "docs"
     / "l4desk"
-    / "schema-v034.json"
+    / "schema-v038.json"
 )
 
 
 def test_schema_contract_gate_tables_and_columns():
     """Verify that all 23 L4Desk/fin/iot tables and their columns in Base.metadata
 
-    strictly match contract schema-v1.json.
+    strictly match contract schema-v038.json.
     """
     assert SCHEMA_JSON_PATH.exists(), f"Missing schema artifact: {SCHEMA_JSON_PATH}"
     contract_schema = json.loads(SCHEMA_JSON_PATH.read_text(encoding="utf-8"))
@@ -66,7 +66,7 @@ def test_schema_contract_gate_tables_and_columns():
             f"Table {table_name} missing from Base.metadata"
         )
         assert table_name in contract_schema, (
-            f"Table {table_name} missing from schema-v1.json contract"
+            f"Table {table_name} missing from schema-v038.json contract"
         )
 
         model_table = Base.metadata.tables[table_name]
@@ -113,7 +113,9 @@ def test_alembic_linear_history():
     script = ScriptDirectory.from_config(config)
 
     heads = script.get_heads()
-    assert heads == ["037"], f"Expected single head '037', got {heads}"
+    assert heads == ["038"], f"Expected single head '038', got {heads}"
+    current = script.get_revision("038")
+    assert current and current.down_revision == "037"
     rev_036 = script.get_revision("036")
     assert rev_036 is not None and rev_036.down_revision == "035"
     rev_034 = script.get_revision("034")
@@ -297,9 +299,16 @@ def test_upgrade_existing_db_and_repeated_deployment_idempotency(monkeypatch):
 
     # Now simulate repeated deployment (all 23 tables and their indexes already present)
     mock_inspector.get_table_names.return_value = L4DESK_TABLES
-    mock_inspector.get_indexes.side_effect = lambda tname: [
-        {"name": idx.name} for idx in Base.metadata.tables[tname].indexes
-    ]
+    # Replay 027 against its own indexes, before 038 splits the reservation.
+    previous_indexes = list(created_indexes)
+    mock_inspector.get_indexes.side_effect = lambda tname: (
+        [{"name": name} for name, table in previous_indexes if table == tname]
+        + [
+            {"name": idx.name}
+            for idx in Base.metadata.tables[tname].indexes
+            if tname in existing_tables
+        ]
+    )
     created_tables.clear()
     created_indexes.clear()
 

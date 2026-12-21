@@ -7,7 +7,7 @@ from contextlib import suppress
 
 from .engine import Data, Engine
 from .janus import Janus, mount
-from .models import Fault, Session, receipt
+from .models import Fault, Session, receipt, route_key
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ class Service:
         return [p for p in range(6010, 6201, 2) if p not in used and p + 1 not in used]
 
     def owner(self, sn: str) -> Session | None:
-        return next((s for s in self.active if s.sn == sn), None)
+        return next((s for s in self.active if s.route == sn), None)
 
     def register(self, s: Session):
         if len(self.sessions) >= 128:
@@ -74,7 +74,7 @@ class Service:
             if s.id in self.sessions:
                 continue
             if s.active and (
-                self.owner(s.sn)
+                self.owner(s.route)
                 or {s.rtp_port, s.rtcp_port} & self.occupied()
                 or any(a.mountpoint_id == s.mountpoint_id for a in self.active)
             ):
@@ -101,7 +101,7 @@ class Service:
                 raise Fault("camera_reconnect_required", 503)
             rc = await self.engine.change(
                 1,
-                s.sn,
+                s.route,
                 generation=s.route_generation,
                 deadline=s.monotonic_deadline_ms,
                 version=s.format_version,
@@ -132,7 +132,7 @@ class Service:
         s.stop_reason = "ttl_expired" if reason == "expired" and s.format_version == 1 else reason
         s.stopped_at = int(time.time())
         self.dirty.add(s.id)
-        await self.engine.change(2, s.sn, generation=s.route_generation)
+        await self.engine.change(2, s.route, generation=s.route_generation)
         self.counters["stopped"] += 1
 
     async def finish_stop(self, s: Session):
@@ -149,7 +149,7 @@ class Service:
 
     async def stop(self, s: Session, reason: str):
         if s.active:
-            rows = await self.engine.stats(s.sn)
+            rows = await self.engine.stats(s.route)
             if s.active and rows:
                 s.final = rows[0]
             await self.revoke(s, reason)
@@ -159,10 +159,9 @@ class Service:
     async def start(self, q: Data, selection: int) -> tuple[Data, int]:
         version = q.get("contract_version", 1)
         sn = q["sn"] if version == 1 else q["publisher"]["sn"]
-        if not sn or len(sn.encode()) > 127 or "\0" in sn:
-            raise Fault("invalid_payload", 400)
+        key = route_key(q)
         sid = q["session_id"]
-        current = self.owner(sn)
+        current = self.owner(key)
         if current and not current.remaining:
             await self.stop(current, "expired")
         old = self.sessions.get(sid)
@@ -198,7 +197,7 @@ class Service:
                 raise Fault("conflict")
             if not self.janus.supports(selection, q["descriptor"]["tracks"][0]):
                 raise Fault("unsupported", 422)
-        if self.owner(sn):
+        if self.owner(key):
             raise Fault("session_busy" if version == 1 else "conflict")
         if self.inflight >= 8:
             raise Fault("busy", 503)
@@ -267,7 +266,7 @@ class Service:
         if (
             not s.active
             or not s.remaining
-            or await self.engine.change(3, s.sn, generation=s.route_generation, deadline=deadline) < 0
+            or await self.engine.change(3, s.route, generation=s.route_generation, deadline=deadline) < 0
         ):
             await self.revoke(s, "expired")
             await self.save(s)
@@ -277,7 +276,7 @@ class Service:
         s.renewed_at = candidate.renewed_at
 
     async def health(self, s: Session) -> Data:
-        rows = await self.engine.stats(s.sn) if s.active else []
+        rows = await self.engine.stats(s.route) if s.active else []
         row = rows[0] if rows and rows[0]["rtp_port"] == s.rtp_port else {}
         if row.get("last_rtp_at") and s.state == 1:
             s.state = 2
@@ -349,7 +348,7 @@ class Service:
                         async with self.locks[s.id]:
                             with suppress(Fault):
                                 await self.finish_stop(s)
-                row = rows.get(s.sn)
+                row = rows.get(s.route)
                 if s.state == 1 and row and row["rtp_port"] == s.rtp_port and row["last_rtp_at"]:
                     s.state = 2
                     self.dirty.add(s.id)

@@ -458,7 +458,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
             }
             return { displays: [], cameras: [] };
           }),
-          getVideoWatchSnapshot(deviceId, Boolean(cameraOnly && startAttemptRef.current && !startAttemptRef.current.signal.aborted)),
+          getVideoWatchSnapshot(deviceId, Boolean(cameraOnly && startAttemptRef.current && !startAttemptRef.current.signal.aborted), cameraOnly ? "camera" : "desktop"),
         ]);
 
         if (currentGeneration !== inventoryGeneration.current) return;
@@ -569,7 +569,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       }
       refreshing = true;
       try {
-        const snapshot = await getVideoWatchSnapshot(deviceId, Boolean(cameraOnly && startAttemptRef.current && !startAttemptRef.current.signal.aborted));
+        const snapshot = await getVideoWatchSnapshot(deviceId, Boolean(cameraOnly && startAttemptRef.current && !startAttemptRef.current.signal.aborted), cameraOnly ? "camera" : "desktop");
         if (disposed) return;
         if (!snapshot) throw new Error("Status endpoints unavailable");
         if (snapshot.agent) rcRef.current.setPresence(snapshot.agent);
@@ -820,7 +820,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       attempt.check();
       setStatusText("Запуск видео…");
       // 1. Оператор запрашивает аренду со scope 'stream'
-      const leaseRes = await acquireControlLease(selectedDevice.device_id, "stream", cameraOnly ? 60 : undefined);
+      const leaseRes = await acquireControlLease(selectedDevice.device_id, "stream", cameraOnly ? 60 : undefined, undefined, cameraOnly ? "camera" : source.startsWith("usb-camera:") ? undefined : "desktop");
       unregisteredLease = leaseRes.lease_id;
       attempt.check();
       setActiveLeaseId(leaseRes.lease_id);

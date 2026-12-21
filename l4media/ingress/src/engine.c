@@ -509,7 +509,9 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
                 continue;
             }
 
-            if (memcmp(c->rx_buf, L4RTP_MAGIC, 4) != 0 || c->rx_buf[4] != L4RTP_VERSION) {
+            const bool desktop = c->rx_buf[4] == 2 && c->rx_buf[5] == 1;
+            if (memcmp(c->rx_buf, L4RTP_MAGIC, 4) != 0 ||
+                (!desktop && c->rx_buf[4] != L4RTP_VERSION)) {
                 fprintf(stderr, "[INGRESS] Invalid preamble magic/version from %s (magic: %.4s, ver: 0x%02x)\n",
                         c->peer_addr, (char*)c->rx_buf, c->rx_buf[4]);
                 remove_ingress_client(epoll_fd, c);
@@ -528,18 +530,23 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
                 continue;
             }
 
-            if (memchr(c->rx_buf + 8, 0, sn_len)) {
+            static const char suffix[] = ":desktop";
+            const size_t extra = sizeof(suffix) - 1;
+            if (memchr(c->rx_buf + 8, 0, sn_len) ||
+                (sn_len >= extra && !memcmp(c->rx_buf + 8 + sn_len - extra, suffix, extra)) ||
+                (desktop && sn_len + extra >= sizeof(c->sn))) {
                 remove_ingress_client(epoll_fd, c);
                 return;
             }
             memcpy(c->sn, c->rx_buf + 8, sn_len);
             c->sn[sn_len] = '\0';
+            if (desktop) memcpy(c->sn + sn_len, suffix, sizeof(suffix));
 
             /* Reject pre-prepare sockets before they can displace the current
              * same-SN publisher with a delayed preamble. */
             const RouteEntry *route = find_route(c->sn);
-            if (route && route->camera_source &&
-                c->epoch < route->minimum_camera_connection_epoch) {
+            if ((desktop && (!route || route->contract_version != 3 || route->camera_source)) ||
+                (route && route->camera_source && c->epoch < route->minimum_camera_connection_epoch)) {
                 remove_ingress_client(epoll_fd, c);
                 return;
             }

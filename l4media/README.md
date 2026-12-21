@@ -291,3 +291,18 @@ preserve framing. Disconnect discards all state; epoll epoch/generation tags
 reject stale events after reconnect/rerouting. Feedback does not refresh RTP
 freshness or transport activity. Run `make test` in `ingress` for socket-level
 isolation, partial write, queue saturation, and lifecycle coverage.
+
+
+## Независимый экран L4RT/2
+
+Для согласованного CTL v2 и media v3 с типом desktop выделено пространство
+источников `disp:l4rt2-*`. Издатель передаёт заголовок L4RT, версию 2, флаги 1,
+двухбайтовую длину SN в сетевом порядке и исходный SN. Максимум 119 байт.
+Дальше идёт обычное кадрирование RTP/RTCP. Внутренний ключ дисплея получает
+суффикс `:desktop`. Такой суффикс запрещён во входном SN. Для подключения
+нужен уже подготовленный маршрут. У камеры и старых клиентов остаётся L4RT/1.
+
+При наличии `media_channels_v1` у агента портал может запросить отдельные
+аренды stream по camera и desktop. app1 проверяет организацию, владельца и
+сессию входа, запрещает повышение до input. Терминал сохраняет исходную
+идентичность. БД 038 учитывает подтверждённое время каждого потока отдельно.

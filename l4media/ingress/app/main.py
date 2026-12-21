@@ -168,9 +168,14 @@ async def stats(req: Request, sn: str = ""):
 async def routes(req: Request, sn: str = ""):
     sv = service(req)
     rows = [
-        {"sn": s.sn, "rtp_port": s.rtp_port, "rtcp_port": s.rtcp_port}
+        {
+            "sn": s.sn,
+            "channel": "desktop" if s.route != s.sn else "primary",
+            "rtp_port": s.rtp_port,
+            "rtcp_port": s.rtcp_port,
+        }
         for s in sv.active
-        if s.ip and s.remaining and (not sn or s.sn == sn)
+        if s.ip and s.remaining and (not sn or s.route == sn)
     ]
     if not sn:
         return rows

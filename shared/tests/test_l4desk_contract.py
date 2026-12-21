@@ -75,8 +75,8 @@ def test_expand_does_not_modify_existing_tables():
             assert current[name]["indexes"] == expected["indexes"]
             column = Base.metadata.tables[name].c.l4desk_subscription_enabled
             assert not column.nullable
-            assert str(column.server_default.arg) == "false"
-            assert column.default.arg is False
+            assert str(getattr(column.server_default, "arg", None)) == "false"
+            assert getattr(column.default, "arg", None) is False
             assert (
                 current[name]["ddl"]
                 .replace(
@@ -197,7 +197,7 @@ def test_published_schema_matches_models():
     importlib.import_module("etranprocessing_db.camera_credentials")
     importlib.import_module("etranprocessing_db.models.device_events")
     importlib.import_module("etranprocessing_db.models.mqtt_quarantine")
-    path = HERE.parent / "docs" / "l4desk" / "schema-v037.json"
+    path = HERE.parent / "docs" / "l4desk" / "schema-v038.json"
     assert describe_metadata(Base.metadata) == json.loads(
         path.read_text(encoding="utf-8")
     )
@@ -217,3 +217,41 @@ def test_financial_facts_do_not_depend_on_hot_events(name):
         "archive_batch_id",
     } <= set(table.columns.keys())
     assert all(not fk.target_fullname.startswith("iot_") for fk in table.foreign_keys)
+
+
+def test_media_channels_exclude_same_source_and_console():
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import IntegrityError
+
+    importlib.import_module("etranprocessing_db.l4desk")
+    table = Base.metadata.tables["l4desk_remote_sessions"]
+    with create_engine("sqlite://").begin() as conn:
+        table.create(conn)
+
+        def reserve(number, channel, kind="video"):
+            conn.execute(
+                table.insert().values(
+                    id=number,
+                    tenant_id=1,
+                    terminal_id=42,
+                    operation_id=str(number),
+                    correlation_id=str(number),
+                    session_type=kind,
+                    provider_lease_id=str(number),
+                    media_channel=channel,
+                )
+            )
+
+        reserve(1, "camera")
+        reserve(2, "desktop")
+        for idx, channel in enumerate(("desktop", "camera", "exclusive"), 3):
+            with pytest.raises(IntegrityError):
+                reserve(idx, channel)
+        with pytest.raises(IntegrityError):
+            reserve(6, "exclusive", "console")
+        conn.execute(table.delete().where(table.c.id == 1))
+        reserve(7, "camera")
+        conn.execute(table.delete())
+        reserve(8, "exclusive", "console")
+        with pytest.raises(IntegrityError):
+            reserve(9, "desktop")

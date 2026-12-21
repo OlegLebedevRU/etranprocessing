@@ -448,6 +448,7 @@ class IotPlatformClient:
         *,
         include_video: bool = False,
         camera_contract: str | None = None,
+        channel: str | None = None,
     ) -> dict[str, Any]:
         """Fetch remote input status (agent presence & lease) from app1."""
         if not self.base_url or not settings.remote_control_enabled:
@@ -473,6 +474,8 @@ class IotPlatformClient:
         if include_video:
             headers.update(_video_headers(camera_contract or False))
             url += "?include_video=true"
+        if channel == "desktop":
+            url += ("&" if include_video else "?") + "channel=desktop"
         try:
             async with service_client(timeout=self.timeout) as client:
                 resp = await client.get(url, headers=headers)
@@ -495,6 +498,7 @@ class IotPlatformClient:
         ttl_sec: int | None = None,
         org_id: int | None = None,
         user: dict[str, Any] | None = None,
+        channel: str | None = None,
     ) -> dict[str, Any]:
         """Acquire a remote control lease on app1."""
         if not self.base_url or not settings.remote_control_enabled:
@@ -512,6 +516,8 @@ class IotPlatformClient:
             "owner_user_id": owner_user_id,
             "owner_role": owner_role,
         }
+        if channel:
+            payload["channel"] = channel
         if ttl_sec is not None:
             payload["ttl_sec"] = ttl_sec
         try:

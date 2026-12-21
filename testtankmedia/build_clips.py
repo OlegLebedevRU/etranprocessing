@@ -14,8 +14,26 @@ SEGMENTS = [
 ]
 
 
-def build(index: int, digits: str) -> None:
+def build(index: int, digits: str, screen: bool = False) -> None:
     filters = [f"hue=h={120 * (index - 1)}", "drawbox=40:40:160:256:black:t=fill"]
+    if screen:
+        filters += [
+            "drawbox=230:40:1600:960:0x142B44:t=fill",
+            "drawbox=230:40:1600:64:0x3B77B1:t=fill",
+            "drawbox=262:136:260:832:0x29496B:t=fill",
+            "drawbox=550:136:1248:832:0xDFEAF4:t=fill",
+            "drawbox=580:176:510:32:0x192F45:t=fill",
+            "drawbox=580:258:1120:2:0x7794AC:t=fill",
+            *[
+                f"drawbox=580:{300 + 44 * n}:{360 + (n * 113) % 600}:16:0x60819B:t=fill"
+                for n in range(12)
+            ],
+            "drawbox=580:880:1160:36:0xB0C7DC:t=fill",
+            *[
+                f"drawbox={580 + n * 58}:880:54:36:0x008B72:t=fill:enable='gte(mod(t,5),{n / 4})'"
+                for n in range(20)
+            ],
+        ]
     for s in digits:
         x, y, w, h = SEGMENTS[int(s)]
         filters.append(f"drawbox={72 + x}:{72 + y}:{w}:{h}:white:t=fill")
@@ -60,7 +78,7 @@ def build(index: int, digits: str) -> None:
             "scenecut=0:repeat-headers=1:aud=1",
             "-f",
             "h264",
-            str(Path(__file__).with_name(f"cam{index}.h264")),
+            str(Path(__file__).with_name(f"{'screen' if screen else 'cam'}{index}.h264")),
         ],
         check=True,
     )
@@ -69,3 +87,4 @@ def build(index: int, digits: str) -> None:
 if __name__ == "__main__":
     for number, segments in enumerate(("12", "01643", "01623"), 1):
         build(number, segments)
+        build(number, segments, True)

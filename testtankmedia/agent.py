@@ -13,6 +13,8 @@ from uuid import uuid4
 
 import paho.mqtt.client as mqtt
 from control import Camera, gauge, now_iso, presence, require
+from desktop import Desktop
+from loopback import Loopback, broker
 from media import forward, read_clip
 from paho.mqtt.enums import CallbackAPIVersion
 from paho.mqtt.packettypes import PacketTypes
@@ -40,7 +42,7 @@ def tls(directory: Path):
 
 
 class Agent:
-    def __init__(self, index: int, sn: str, host: str, arm: bool):
+    def __init__(self, index: int, sn: str, host: str, arm: bool, mode: str = "camera"):
         self.index = index
         self.host = host
         self.sn = sn
@@ -48,10 +50,17 @@ class Agent:
         self.online = False
         self.done = False
         self.subscribed = False
-        self.frames = read_clip(ROOT / f"cam{index}.h264")
+        self.mode = mode
+        self.desktop = Desktop(sn)
+        self.local: Loopback | None = None
+        self.frames = {}
+        if mode != "screen":
+            self.frames["camera"] = read_clip(ROOT / f"cam{index}.h264")
+        if mode != "camera":
+            self.frames["screen"] = read_clip(ROOT / f"screen{index}.h264")
         self.ctx = tls(ROOT / "identity" / sn)
         self.camera = Camera(index, sn)
-        self.stream: asyncio.Task | None = None
+        self.streams: dict[str, asyncio.Task] = {}
         self.client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id=sn, protocol=mqtt.MQTTv5)
         self.client.max_queued_messages_set(32)
         self.client.tls_set_context(self.ctx)
@@ -99,8 +108,12 @@ class Agent:
         self.online = False
         self.done = True
         self.camera.stop()
+        self.desktop.stop()
 
     def status(self):
+        if self.local:
+            self.local.status()
+            return
         self.publish(
             "ctl", presence(self.index, self.camera.active.get("stream_instance_id")), True
         )
@@ -134,47 +147,104 @@ class Agent:
             if not isinstance(corr, bytes) or len(corr) != 36:
                 raise ValueError("invalid correlation")
             m = json.loads(packet.payload, object_pairs_hook=unique)
+            if m.get("v") == 2:
+                require(self.local is not None)
+                assert self.local
+                self.local.send(self.local.gateway, self.local.inbound, packet.payload, corr)
+                return
+            require(self.mode != "screen")
             response = self.camera.receive(m, corr, millis())
         except ValueError, TypeError, KeyError, AttributeError, RecursionError:
-            self.log("rejected")
+            self.log("rejected", channel="camera")
             return
-        self.log("accepted", kind=m["type"])
+        self.log("accepted", kind=m["type"], channel="camera")
         if response:
             self.publish("ctl", response, corr=corr)
-        if m["type"] in ("stream_start", "stream_stop"):
+        if not self.local and m["type"] in ("stream_start", "stream_stop"):
             self.status()
-        self.sync_stream()
+        self.sync_stream("camera", self.camera)
 
-    def sync_stream(self):
-        if self.stream is not None and self.stream.done():
-            self.stream.result()
-            self.stream = None
-        if not self.camera.active and self.stream is not None:
-            self.stream.cancel()
-            self.stream = None
-        if self.camera.active and self.stream is None:
-            current = self.camera.active
+    def desktop_message(self, client, userdata, p):
+        assert self.local
+        try:
+            require(
+                self.arm
+                and self.online
+                and not self.done
+                and p.qos == 1
+                and not p.retain
+                and p.topic == self.local.inbound
+            )
+            m = json.loads(p.payload, object_pairs_hook=unique)
+            corr = p.properties.CorrelationData
+            response = self.desktop.receive(m, corr, millis())
+        except ValueError, TypeError, KeyError, AttributeError, RecursionError:
+            self.log("rejected", channel="screen")
+            return
+        self.log("accepted", kind=m["type"], channel="screen")
+        if response:
+            self.local.send(client, self.local.outbound, json.dumps(response), corr)
+        self.sync_stream("screen", self.desktop)
+
+    def sync_stream(self, name, source):
+        task = self.streams.get(name)
+        if task and task.done():
+            self.streams.pop(name)
+            try:
+                task.result()
+            except (OSError, TimeoutError) as err:
+                self.log("transport_error", channel=name, reason=type(err).__name__)
+                source.stop()
+            task = None
+        if not source.active and task:
+            task.cancel()
+            self.streams.pop(name)
+        if source.active and not task:
+            current = source.active
 
             def permitted():
                 return (
                     self.arm
                     and self.online
                     and not self.done
-                    and self.camera.active is current
-                    and millis() < self.camera.deadline
+                    and source.active is current
+                    and millis() < source.deadline
                 )
 
-            self.stream = asyncio.create_task(
-                forward(self.host, self.ctx, self.sn, self.frames, permitted, self.log)
+            def report(event, **values):
+                self.log(event, channel=name, **values)
+
+            self.streams[name] = asyncio.create_task(
+                forward(
+                    self.host,
+                    self.ctx,
+                    self.sn,
+                    self.frames[name],
+                    permitted,
+                    report,
+                    name == "screen",
+                )
             )
 
     def halt(self):
         self.done = True
 
     async def run(self, seconds: int):
+        if self.mode == "camera":
+            await self.serve(seconds)
+            return
+        async with broker() as (port, password):
+            self.local = Loopback(self, port, password)
+            try:
+                await self.serve(seconds)
+            finally:
+                self.local.close()
+
+    async def serve(self, seconds):
         end = millis() + seconds * 1000
         self.client.connect(self.host, 8883, keepalive=30)
-        next_status = next_gauge = next_hello = 0
+        next_status = millis() + 30000 if self.local else 0
+        next_gauge = next_hello = 0
         handshake = millis() + 10000
         try:
             while not self.done and millis() < end:
@@ -183,18 +253,29 @@ class Agent:
                 now = millis()
                 if not self.subscribed and now > handshake:
                     raise TimeoutError("MQTT handshake")
-                if self.online and self.subscribed:
-                    active = bool(self.camera.active)
-                    self.camera.expire(now)
-                    self.sync_stream()
-                    if now >= next_status or active != bool(self.camera.active):
+                if self.online and self.local:
+                    self.local.tick()
+                if (
+                    self.online
+                    and self.subscribed
+                    and (not self.local or len(self.local.ready) == 2)
+                ):
+                    for name, source in (("camera", self.camera), ("screen", self.desktop)):
+                        if name in self.frames:
+                            active = bool(source.active)
+                            source.expire(now)
+                            if active and not source.active:
+                                self.log("expired", channel=name)
+                            self.sync_stream(name, source)
+                    if now >= next_status:
                         self.status()
-                        next_status = now + 20000
-                    if now >= next_gauge:
+                        next_status = now + (30000 if self.local else 20000)
+                    if self.mode != "screen" and now >= next_gauge:
                         self.snapshot()
                         next_gauge = now + 10000
                     if (
                         self.arm
+                        and self.mode != "screen"
                         and now >= next_hello
                         and not self.camera.active
                         and not self.camera.ready
@@ -208,17 +289,28 @@ class Agent:
         finally:
             self.done = True
             self.camera.stop()
-            if self.stream:
-                self.stream.cancel()
-                await asyncio.gather(self.stream, return_exceptions=True)
+            self.desktop.stop()
+            for task in self.streams.values():
+                task.cancel()
+            await asyncio.gather(*self.streams.values(), return_exceptions=True)
             if self.online:
-                ctl = self.publish("ctl", presence(self.index, None, False), True)
+                if self.local:
+                    self.local.status(False)
+                    until = millis() + 2000
+                    while self.local.offline is None and millis() < until:
+                        self.local.tick()
+                        self.client.loop(timeout=0.005)
+                    ctl = self.local.offline
+                else:
+                    ctl = self.publish("ctl", presence(self.index, None, False), True)
                 offline = self.publish("app", "app_offline", True)
                 until = millis() + 3000
-                while millis() < until and not (offline.is_published() and ctl.is_published()):
+                while millis() < until and not (
+                    offline.is_published() and ctl and ctl.is_published()
+                ):
                     if self.client.loop(timeout=0.05) != mqtt.MQTT_ERR_SUCCESS:
                         break
-                if not offline.is_published() or not ctl.is_published():
+                if not offline.is_published() or not ctl or not ctl.is_published():
                     raise ConnectionError("offline PUBACK missing")
                 self.client.disconnect()
                 self.log("offline")
@@ -230,13 +322,14 @@ async def main():
     parser.add_argument("--arm", action="store_true")
     parser.add_argument("--seconds", type=int, default=10)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
     args = parser.parse_args()
     require(5 <= args.seconds <= 3600)
     sn = (ROOT / "inventory").read_text().splitlines()[args.index - 1]
     require(sn.isalnum() and sn.isascii())
-    agent = Agent(args.index, sn, os.environ["CAMERA_HOST"], args.arm)
+    agent = Agent(args.index, sn, os.environ["CAMERA_HOST"], args.arm, args.mode)
     if args.offline:
-        agent.log("loaded", frames=len(agent.frames))
+        agent.log("loaded", frames={k: len(v) for k, v in agent.frames.items()})
         return
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, agent.halt)

@@ -169,3 +169,65 @@ def test_access():
         a.receive(cmd, cid, 80201)
     with pytest.raises(ValueError):
         a.receive(q, nonce, 80202)
+
+
+def test_desktop_contract(monkeypatch):
+    import time
+
+    from desktop import DISPLAY, Desktop
+
+    desk = Desktop("test")
+    monkeypatch.setattr(time, "time_ns", lambda: 100000000000)
+
+    def command(kind, **values):
+        key = ctl.uid()
+        message = dict(
+            v=2,
+            type=kind,
+            sn="test",
+            command_id=key,
+            issued_at_ms=100000,
+            expires_at_ms=105000,
+            **values,
+        )
+        return desk.receive(message, key.encode(), 500)
+
+    status = desk.status(1, True)
+    assert status["inventory"]["displays"][0]["policy"] == "view" and status["inventory"]["cameras"]
+    assert not desk.status(1, False)["inventory"]["cameras"]
+    ack = command("inventory_get", source_id=DISPLAY)
+    assert ack and isinstance(ack["video_capabilities"], dict)
+    cap = ack["video_capabilities"]
+    common = dict(
+        lease_id=ctl.uid(), agent_instance_id=cap["agent_instance_id"], stream_instance_id=ctl.uid()
+    )
+    desc = dict(
+        contract_version=3,
+        descriptor_revision=ctl.uid(),
+        source_type="desktop",
+        source_id=DISPLAY,
+        geometry_generation=1,
+        profile_id="default",
+        tracks=[ctl.TRACK],
+    )
+    result = command(
+        "stream_start",
+        **common,
+        operation_id=ctl.uid(),
+        descriptor=desc,
+        capability_revision=cap["capability_revision"],
+        lease_expires_at_ms=160000,
+        codec_policy="auto",
+        resolved_codec="h264",
+    )
+    assert result and result["actual_descriptor"] == desc and desk.deadline == 60500
+    common.update(descriptor_revision=str(desc["descriptor_revision"]))
+    with pytest.raises(ValueError):
+        command("stream_stop", **(common | {"lease_id": ctl.uid()}))
+    with pytest.raises(ValueError):
+        command("mouse_click", **common)
+    command("lease_renew", **common, lease_expires_at_ms=180000)
+    desk.expire(60501)
+    assert desk.active
+    command("stream_stop", **common)
+    assert not desk.active

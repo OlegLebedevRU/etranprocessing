@@ -103,7 +103,7 @@ async def checkpoint_remote_session(
 ) -> int:
     """Persist one period and its cursor atomically after provider confirmation."""
     session = await L4DeskRepository(db).get_active_session_by_terminal_id(
-        terminal_id, lock=True
+        terminal_id, lock=True, provider_id=provider_session_id
     )
     if (
         session is None
@@ -152,7 +152,7 @@ async def close_remote_session(
 ) -> L4DeskRemoteSession | None:
     """Record the confirmed tail; exclude an end time that cannot be proved."""
     session = await L4DeskRepository(db).get_active_session_by_terminal_id(
-        terminal_id, lock=True
+        terminal_id, lock=True, provider_id=expected_provider_session_id
     )
     if (
         session is None

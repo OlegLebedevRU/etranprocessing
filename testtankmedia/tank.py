@@ -87,7 +87,7 @@ def doctor():
         subject = identity.splitlines()[0].removeprefix("subject=").split(",")
         if not {f"CN={sn}", "O=1", f"OU={1000013 + i}"}.issubset(subject):
             raise TankError(f"certificate identity mismatch for camera {i}")
-        execute("python3", "agent.py", str(i), "--offline", env=env)
+        execute("python3", "agent.py", str(i), "--offline", "--mode", "both", env=env)
         devices.append(
             dict(
                 camera=i,
@@ -150,6 +150,8 @@ def summarize(rows, active, now):
             info["starts"] += 1
         elif kind == "lease_renew":
             info["renews"] += 1
+        elif event in ("expired", "transport_error"):
+            sending = False
         elif kind == "stream_stop":
             info["stops"] += 1
             sending = False
@@ -169,13 +171,19 @@ def status(expected=None):
     active = running()
     now = time.time()
     devices = []
+    mode = meta.get("mode", "camera")
+    channels = ("camera", "screen") if mode == "both" else (mode,)
     for i in CAMERAS:
-        metrics = summarize(events(folder / f"{i}.jsonl"), active, now)
-        devices.append(dict(camera=i, device_id=1000013 + i, **metrics))
-    online = sum(d["online"] for d in devices)
+        rows = list(events(folder / f"{i}.jsonl"))
+        for channel in channels:
+            metrics = summarize(
+                (r for r in rows if r.get("channel", channel) == channel), active, now
+            )
+            devices.append(dict(camera=i, channel=channel, device_id=1000013 + i, **metrics))
+    online = len({d["device_id"] for d in devices if d["online"]})
     streams = sum(d["streaming"] for d in devices)
     if active:
-        state = "streaming" if streams == 3 else "ready" if online == 3 else "starting"
+        state = "streaming" if streams == len(devices) else "ready" if online == 3 else "starting"
     else:
         exit_file = folder / "exit"
         clean = (
@@ -201,17 +209,24 @@ def wait_for(target, timeout, expected):
         time.sleep(0.35)
 
 
-def launch(seconds):
+def launch(seconds, mode="camera"):
     import shutil
 
     if running():
-        return current(), False
+        key = current()
+        if (
+            key
+            and (RUNS / key / "meta.json").exists()
+            and json.loads((RUNS / key / "meta.json").read_text()).get("mode", "camera") != mode
+        ):
+            raise TankError("running mode differs, stop that run first", 4)
+        return key, False
     _, host = doctor()
     key = uuid4().hex
     folder = RUNS / key
     folder.mkdir()
     started = datetime.now(UTC)
-    meta = dict(started_at=started.isoformat(timespec="seconds"), seconds=seconds)
+    meta = dict(mode=mode, started_at=started.isoformat(timespec="seconds"), seconds=seconds)
     (folder / "meta.json").write_text(json.dumps(meta))
     for file in ("errors.log", "1.jsonl", "2.jsonl", "3.jsonl"):
         (folder / file).touch()
@@ -238,6 +253,7 @@ def launch(seconds):
         str(ROOT / "run.sh"),
         "armed",
         str(seconds),
+        mode,
     )
     previous = sorted(
         (
@@ -277,7 +293,9 @@ def bounded(low, high):
 
 
 def arguments():
-    parser = argparse.ArgumentParser(prog="tank", description="Manage three leased camera sources")
+    parser = argparse.ArgumentParser(
+        prog="tank", description="Manage leased camera and synthetic display channels"
+    )
     sub = parser.add_subparsers(dest="action", required=True)
     for action in ("start", "status", "wait", "stop", "doctor", "logs"):
         cmd = sub.add_parser(action)
@@ -286,6 +304,7 @@ def arguments():
         if action in ("wait", "stop", "status", "logs"):
             cmd.add_argument("--run-id")
         if action == "start":
+            cmd.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
             cmd.add_argument("--seconds", type=bounded(10, 3600), default=600)
         if action == "wait":
             cmd.add_argument("target", choices=["ready", "streaming", "stopped"])
@@ -329,7 +348,7 @@ def run(args: argparse.Namespace) -> dict:
         return wait_for(args.target, args.timeout, args.run_id or current())
     with locked():
         if args.action == "start":
-            key, created = launch(args.seconds)
+            key, created = launch(args.seconds, args.mode)
             if not key:
                 raise TankError("active unit without run ID")
             try:
@@ -364,7 +383,7 @@ def main():
         if "seconds" in result:
             print(
                 f"{result['started_at']}  TTL {result['seconds']}s  "
-                f"MQTT {result['online']}/3  RTP {result['streaming']}/3"
+                f"MQTT {result['online']}/3  RTP {result['streaming']}/{len(result['devices'])}"
             )
         for device in result["devices"]:
             print(

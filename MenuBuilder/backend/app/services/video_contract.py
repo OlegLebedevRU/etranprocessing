@@ -138,6 +138,7 @@ async def load_video_status(
     user: dict[str, Any],
     camera_contract: str | None = None,
     expected_stream_instance_id: str | None = None,
+    channel: str | None = None,
 ) -> dict[str, Any]:
     """Enrich an authorized lease snapshot via IoT's full video-state reader."""
     status = await iot.remote_input_status(
@@ -146,6 +147,7 @@ async def load_video_status(
         user=user,
         include_video=settings.video_contract_v2_enabled,
         camera_contract=camera_contract,
+        **({"channel": channel} if channel == "desktop" else {}),
     )
     lease = status.get("lease") or {}
     if (

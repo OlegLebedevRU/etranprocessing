@@ -54,6 +54,21 @@ def receipt(expiry: int) -> int:
     return now + budget
 
 
+def route_key(request: Data) -> str:
+    """L4RT/2 display sources use an isolated socket on the original terminal."""
+    sn = request.get("publisher", request)["sn"]
+    descriptor = request.get("descriptor", {})
+    desktop = (
+        request.get("contract_version") == 3
+        and descriptor.get("source_type") == "desktop"
+        and descriptor.get("source_id", "").startswith("disp:l4rt2-")
+    )
+    key = sn + (":desktop" if desktop else "")
+    if not sn or sn.endswith(":desktop") or len(key.encode()) > 127 or "\0" in sn:
+        raise Fault("invalid_payload", 400)
+    return key
+
+
 class Session(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True)
     format_version: int = Field(ge=1, le=3)
@@ -81,6 +96,10 @@ class Session(BaseModel):
     @property
     def sn(self) -> str:
         return self.request.get("publisher", self.request)["sn"]
+
+    @property
+    def route(self) -> str:
+        return route_key(self.request)
 
     @property
     def camera(self) -> bool:

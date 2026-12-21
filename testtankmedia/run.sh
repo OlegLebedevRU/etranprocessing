@@ -10,7 +10,7 @@ flock -n 9 || exit 75
 case "${1:-}" in
   offline) mode=(--offline) ;;
   presence) mode=(--seconds 12) ;;
-  armed) mode=(--arm --seconds "${2:?duration required}") ;;
+  armed) mode=(--arm --seconds "${2:?duration required}" --mode "${3:-camera}") ;;
   *) echo "Use offline, presence or armed" >&2; exit 64 ;;
 esac
 pids=()

@@ -8,8 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 logger = logging.getLogger(__name__)
 
-REQUIRED_ALEMBIC_REVISION = "034"
-COMPATIBLE_ALEMBIC_REVISIONS: set[str] = {"034", "035", "036", "037"}
+REQUIRED_ALEMBIC_REVISION = "038"
+COMPATIBLE_ALEMBIC_REVISIONS: set[str] = {REQUIRED_ALEMBIC_REVISION}
 
 L4DESK_TABLES: list[str] = [
     "fin_accounts",

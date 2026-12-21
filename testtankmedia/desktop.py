@@ -1,0 +1,167 @@
+"""View-only l4desk CTL v2 emulator for a synthetic, pre-encoded display."""
+
+import time
+
+from control import TRACK, integer, now_iso, presence, require, uid, valid_id
+
+DISPLAY = "disp:l4rt2-primary"
+
+
+class Desktop:
+    def __init__(self, sn: str):
+        self.sn = sn
+        self.boot = uid()
+        self.revision = uid()
+        self.active: dict = {}
+        self.deadline = 0
+        self.high_water = 0
+        self.receipts: dict = {}
+
+    def status(self, index, camera, online=True):
+        msg = presence(index, None, online)
+        if online:
+            msg["desktop_available"] = True
+            msg["session_id"] = 1
+            msg["capabilities"] += ["video_contract_v2", "media_channels_v1"]
+            msg["inventory"]["displays"] = [
+                dict(
+                    desktop_id=DISPLAY,
+                    primary=True,
+                    session_id=1,
+                    name=f"Tank Desktop {index}",
+                    width=1920,
+                    height=1080,
+                    policy="view",
+                )
+            ]
+            if not camera:
+                msg["inventory"]["cameras"] = []
+            msg.pop("stream")
+        return msg
+
+    def stop(self):
+        self.active = {}
+        self.deadline = 0
+
+    def expire(self, now):
+        if self.active and now >= self.deadline:
+            self.stop()
+
+    def capability(self, wall):
+        return dict(
+            contract_version=3,
+            agent_instance_id=self.boot,
+            capability_revision=self.revision,
+            checked_at_ms=wall,
+            valid_until_ms=wall + 59000,
+            source_id=DISPLAY,
+            binding=dict(
+                process_arch="x64",
+                adapter_id="tank",
+                driver_revision="1",
+                component_revision="1",
+                interactive_session_id=1,
+                geometry_generation=1,
+            ),
+            video=[
+                dict(
+                    codec="h264",
+                    backend="ffmpeg",
+                    hardware=False,
+                    status="ready",
+                    reason_code=None,
+                    probe_evidence="encoded_sequence",
+                    profiles=[dict(profile_id=p, track=TRACK) for p in ("low", "default")],
+                )
+            ],
+        )
+
+    def receive(self, m: dict, correlation: bytes, now: int) -> dict | None:
+        self.expire(now)
+        wall = time.time_ns() // 1000000
+        key = valid_id(m["command_id"])
+        require(m["sn"] == self.sn and m["v"] == 2 and correlation == key.encode())
+        issued = integer(m["issued_at_ms"])
+        require(issued <= wall + 1000 and wall < integer(m["expires_at_ms"]) <= issued + 35000)
+        kind = m["type"]
+        if key in self.receipts:
+            original, response = self.receipts[key]
+            require(m == original and (kind != "stream_start" or m == self.active))
+            return response
+        response = None
+        if kind == "inventory_get":
+            require(
+                m.get("source_id") in (DISPLAY, None)
+                and m.get("profile_id") in (None, "low", "default")
+            )
+            response = dict(
+                v=2,
+                type="ack",
+                command_id=key,
+                sn=self.sn,
+                result="inventory",
+                video_capabilities=self.capability(wall),
+            )
+        else:
+            require(m["agent_instance_id"] == self.boot and issued >= self.high_water)
+            lease = valid_id(m["lease_id"])
+            stream = valid_id(m["stream_instance_id"])
+            if kind in ("stream_start", "lease_renew"):
+                expiry = integer(m["lease_expires_at_ms"])
+                require(m["expires_at_ms"] <= expiry <= issued + 3600000)
+                deadline = now + expiry - wall
+            else:
+                require(kind == "stream_stop")
+                deadline = 0
+            if kind == "stream_start":
+                d = m["descriptor"]
+                require(
+                    not self.active
+                    and issued > self.high_water
+                    and m["capability_revision"] == self.revision
+                    and m["resolved_codec"] == "h264"
+                    and m["codec_policy"] in ("auto", "h264")
+                    and d["profile_id"] in ("default", "low")
+                    and d
+                    == dict(
+                        contract_version=3,
+                        source_type="desktop",
+                        source_id=DISPLAY,
+                        descriptor_revision=valid_id(d["descriptor_revision"]),
+                        geometry_generation=1,
+                        profile_id=d["profile_id"],
+                        tracks=[TRACK],
+                    )
+                )
+                response = dict(
+                    v=2,
+                    type="stream_event",
+                    sn=self.sn,
+                    lease_id=lease,
+                    stream_instance_id=stream,
+                    command_id=key,
+                    operation_id=valid_id(m["operation_id"]),
+                    agent_instance_id=self.boot,
+                    state="running",
+                    confirmation="agent_ready",
+                    timestamp=now_iso(),
+                    actual_descriptor=d,
+                )
+                self.active = m
+            else:
+                require(
+                    self.active
+                    and self.active["lease_id"] == lease
+                    and self.active["stream_instance_id"] == stream
+                    and self.active["descriptor"]["descriptor_revision"] == m["descriptor_revision"]
+                )
+                if kind == "stream_stop":
+                    self.stop()
+                else:
+                    require(deadline >= self.deadline)
+            self.high_water = issued
+            self.deadline = deadline
+        if len(self.receipts) >= 32:
+            self.receipts.pop(next(iter(self.receipts)))
+        self.receipts[key] = (m, response)
+        return response

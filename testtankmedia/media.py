@@ -84,6 +84,7 @@ async def forward(
     frames: list[list[bytes]],
     allowed: Callable[[], bool],
     report: Callable[..., None],
+    desktop: bool = False,
 ):
     async with asyncio.timeout(4):
         reader, writer = await asyncio.open_connection(host, 8443, ssl=ctx, server_hostname=host)
@@ -91,7 +92,10 @@ async def forward(
     try:
         if not allowed():
             return
-        writer.write(struct.pack("!4sBBH", b"L4RT", 1, 0, len(sn)) + sn.encode("ascii"))
+        writer.write(
+            struct.pack("!4sBBH", b"L4RT", 2 if desktop else 1, int(desktop), len(sn))
+            + sn.encode("ascii")
+        )
         start = time.monotonic()
         size = n = 0
         while allowed():

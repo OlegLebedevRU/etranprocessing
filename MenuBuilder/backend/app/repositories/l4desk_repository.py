@@ -365,7 +365,13 @@ class L4DeskRepository:
         return res.scalar_one_or_none()
 
     async def get_active_session_by_terminal_id(
-        self, terminal_id: int, *, lock: bool = False
+        self,
+        terminal_id: int,
+        *,
+        lock: bool = False,
+        channel: str | None = None,
+        lease_id: str | None = None,
+        provider_id: str | None = None,
     ) -> L4DeskRemoteSession | None:
         stmt = select(L4DeskRemoteSession).where(
             L4DeskRemoteSession.terminal_id == terminal_id,
@@ -373,6 +379,20 @@ class L4DeskRepository:
                 ["reserved", "start_requested", "active", "stop_requested"]
             ),
         )
+        model = L4DeskRemoteSession
+        if provider_id:
+            stmt = stmt.where(model.provider_session_id == provider_id)
+        elif lease_id:
+            stmt = stmt.where(
+                (model.provider_lease_id == lease_id)
+                | (model.media_channel == "exclusive")
+            )
+        elif channel in ("camera", "desktop"):
+            stmt = stmt.where(model.media_channel.in_(("exclusive", channel)))
+        else:
+            if lock:
+                stmt = stmt.where(model.media_channel == "exclusive")
+            stmt = stmt.order_by(model.id).limit(1)
         if lock:
             stmt = stmt.with_for_update()
         res = await self.session.execute(stmt)

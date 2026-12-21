@@ -13,10 +13,10 @@ ROOT = Path(__file__).parents[1]
 
 
 def test_source_package_provenance():
-    for name in ("package-source-v037.json", "schema-v037.json", "schema-v037.md"):
+    for name in ("package-source-v038.json", "schema-v038.json", "schema-v038.md"):
         assert b"\r\n" not in (ROOT / "docs" / "l4desk" / name).read_bytes()
     manifest = json.loads(
-        (ROOT / "docs" / "l4desk" / "package-source-v037.json").read_text(
+        (ROOT / "docs" / "l4desk" / "package-source-v038.json").read_text(
             encoding="utf-8"
         )
     )
