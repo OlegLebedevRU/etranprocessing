@@ -246,12 +246,14 @@ export function getNackMessage(code?: string, defaultMsg?: string): string {
 }
 
 export type ControlWsOutbound =
-  | { type: "hello"; v: number }
+  | { type: "hello"; lease_id: string }
   | {
       type: "presence";
       v?: number;
       agent?: string;
-      status: "online" | "offline";
+      status?: "online" | "offline";
+      online?: boolean;
+      stale?: boolean;
       desktop_available: boolean;
       screen?: ControlScreen | null;
       timestamp?: string;
@@ -266,7 +268,7 @@ export type ControlWsOutbound =
       error?: StreamPresenceInfo["error"];
     }
   | {
-      type: "click_result" | "action_result";
+      type: "click_result" | "action_result" | "shortcut_result" | "key_result";
       command_id?: string;
       lease_id?: string;
       sn?: string;
@@ -278,7 +280,8 @@ export type ControlWsOutbound =
     }
   | {
       type: "error";
-      code: "rate_limited" | "invalid_message" | "lease_inactive" | "payload_too_large" | string;
+      client_ref?: string;
+      code: string;
       message?: string;
     }
   | {
@@ -307,8 +310,7 @@ export type ControlWsInbound =
   | { type: "mouse_wheel"; x: number; y: number; delta: number }
   | ControlWsKey
   | ControlWsShortcut
-  | { type: "keepalive" }
-  | { type: "release" };
+  | { type: "input_heartbeat" };
 
 export async function getControlStatus(deviceId: number): Promise<ControlStatus> {
   const { data } = await client.get<ControlStatus>(`/v1/video/devices/${deviceId}/control/status`);
@@ -333,10 +335,12 @@ export async function acquireControlLease(
 
 export async function changeControlScope(
   deviceId: number,
-  scope: "console" | "view" | "stream" | "input"
+  scope: "stream" | "input",
+  leaseId: string,
+  streamInstanceId: string,
 ): Promise<ControlLease> {
   const { data } = await client.post<ControlLease>(`/v1/video/devices/${deviceId}/control/scope`, {
-    scope,
+    scope, lease_id: leaseId, stream_instance_id: streamInstanceId,
   });
   return data;
 }

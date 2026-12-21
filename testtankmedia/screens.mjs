@@ -1,5 +1,6 @@
 // Run from the operator's PC. Keep the existing browser and its cookies there.
 import { showScreens } from "./preview.mjs";
+import { exerciseInput } from "./input.mjs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -14,7 +15,10 @@ const env = process.env,
   count = Number(process.argv[2]),
   seconds = Number(process.argv[3]),
   workload = process.argv[4] ?? "low",
-  profile = ["motion", "paced"].includes(workload) ? "default" : workload,
+  control = workload === "control",
+  profile = ["motion", "paced", "control"].includes(workload)
+    ? "default"
+    : workload,
   visible = Number(process.argv[5] ?? 0),
   remoteCount = count - visible;
 let preview;
@@ -126,7 +130,7 @@ const targets = [];
 async function start(id) {
   check(!aborted, "cancelled");
   const t = Date.now(),
-    source = "disp:l4rt2-primary";
+    source = control ? "disp:tank-primary" : "disp:l4rt2-primary";
   const inv = await request(
     id,
     "inventory?refresh=0&contract_version=3&source_id=" +
@@ -136,7 +140,9 @@ async function start(id) {
   );
   const d = inv?.displays?.find((x) => (x.desktop_id || x.id) === source);
   check(
-    d && d.name === "Tank Desktop " + (id - 1000013) && d.policy === "view",
+    d &&
+      d.name === "Tank Desktop " + (id - 1000013) &&
+      d.policy === (control ? "input" : "view"),
     id + " unexpected display",
   );
   check(!aborted, "cancelled");
@@ -152,12 +158,17 @@ async function start(id) {
   );
   leases.set(id, l);
   const renew = () => {
-    l.pending = request(id, "control/keepalive", "POST", {
-      lease_id: l.lease_id,
-    })
+    l.pending = (
+      l.portal
+        ? preview.evaluate((id) => window.tankRenew(id), id)
+        : request(id, "control/keepalive", "POST", {
+            lease_id: l.lease_id,
+          })
+    )
       .then(() => {
         renewals++;
-        if (!l.done && !aborted) l.timer = setTimeout(renew, 10000);
+        if (!l.done && !aborted)
+          l.timer = setTimeout(renew, control ? 5000 : 10000);
       })
       .catch(() => {
         log("renew-failed", { id });
@@ -189,6 +200,18 @@ async function start(id) {
       r.result === "started",
     id + " unexpected stream",
   );
+  if (control) {
+    check(r.stream_instance_id, "missing stream");
+    const input = await request(id, "control/scope", "POST", {
+      scope: "input",
+      lease_id: l.lease_id,
+      stream_instance_id: r.stream_instance_id,
+    });
+    check(
+      input?.lease_id === l.lease_id && input.scope === "input",
+      "exclusive input required",
+    );
+  }
   targets.push({
     device: id,
     mount: media.mountpoint_id,
@@ -223,6 +246,13 @@ async function receive() {
       seconds,
     );
   check(!aborted, "cancelled");
+  if (control) {
+    await exerciseInput(
+      preview,
+      Array.from(leases, ([device, l]) => ({ device, lease: l.lease_id })),
+    );
+    for (const l of leases.values()) l.portal = true;
+  }
   receiver = spawn("ssh", [...ssh, "~/testtankmedia/tank-receiver"], {
     windowsHide: true,
     timeout: (seconds + 45) * 1000,
@@ -265,6 +295,18 @@ async function receive() {
             displayOk = false;
         }
       previous = chrome;
+    }
+    if (control) {
+      const metrics = await preview.evaluate(
+        (event) => window.tankInput(event),
+        msg.event,
+      );
+      log("input", metrics);
+      check(
+        !metrics.failed &&
+          (msg.event !== "finish" || metrics.confirmed === count),
+        "input failed",
+      );
     }
     if (msg.event === "ready") baseline = msg.viewers;
     if (
@@ -314,8 +356,9 @@ async function main() {
       visible >= 0 &&
       visible <= 3 &&
       visible < count &&
-      ["low", "default", "motion", "paced"].includes(workload),
-    "usage: node screens.mjs count seconds [low|default|motion|paced] [visible]",
+      ["low", "default", "motion", "paced", "control"].includes(workload) &&
+      (!control || visible > 0),
+    "usage: node screens.mjs count seconds [low|default|motion|paced|control] [visible]",
   );
   origin = new URL(env.TANK_LOGIN_URL).origin;
   check(
@@ -355,7 +398,7 @@ async function main() {
     String(count),
     ...(workload === profile
       ? []
-      : ["--motion", workload === "motion" ? "burst" : "paced"]),
+      : ["--motion", workload === "motion" ? "burst" : workload]),
   );
   check(group.created && /^[a-f0-9]{32}$/.test(group.run_id), "not owner");
   run = group.run_id;
@@ -372,6 +415,14 @@ async function main() {
   } finally {
     receiver?.stdin.end();
     try {
+      if (control && preview) {
+        for (const l of leases.values()) {
+          l.done = true;
+          clearTimeout(l.timer);
+        }
+        await Promise.allSettled([...leases.values()].map((l) => l.pending));
+        await preview.evaluate(() => window.tankEndInput?.()).catch(() => {});
+      }
       await Promise.allSettled([preview?.evaluate(() => window.tankStop())]);
       await pool(leases, stop);
     } finally {
@@ -385,6 +436,16 @@ async function main() {
         renewals,
         online: end.online,
         senders,
+        ...(control
+          ? {
+              received: end.devices.reduce(
+                (s, d) => s + (d.pointer_move || 0),
+                0,
+              ),
+              clicks: end.devices.reduce((s, d) => s + (d.mouse_click || 0), 0),
+              keys: end.devices.reduce((s, d) => s + (d.key_event || 0), 0),
+            }
+          : {}),
       });
       if (targets.length === count && !aborted)
         check(senders === count, "incomplete sender lifecycle");

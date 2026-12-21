@@ -159,6 +159,8 @@ def summarize(rows, active, now):
                 info[field] = row[field]
             if row["elapsed"] > 0:
                 info["mbps"] = round(row["bytes"] * 8 / row["elapsed"] / 1e6, 3)
+        elif kind in ("mouse_click", "pointer_move", "key_event"):
+            info[kind] = info.get(kind, 0) + 1
         elif kind == "stream_start":
             info["starts"] += 1
         elif kind == "lease_renew":
@@ -344,7 +346,7 @@ def arguments():
         if action in ("wait", "stop", "status", "logs"):
             cmd.add_argument("--run-id")
         if action == "start":
-            cmd.add_argument("--motion", choices=("burst", "paced"))
+            cmd.add_argument("--motion", choices=("burst", "paced", "control"))
             cmd.add_argument("--count", type=bounded(1, MAX_SCREENS), default=3)
             cmd.add_argument("--camera-profile", choices=("low", "default"), default="default")
             cmd.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")

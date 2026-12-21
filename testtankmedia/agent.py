@@ -60,7 +60,7 @@ class Agent:
         self.done = False
         self.subscribed = False
         self.mode = mode
-        self.desktop = Desktop(sn)
+        self.desktop = Desktop(sn, control=motion == "control")
         self.local: Loopback | None = None
         self.paths = {}
         if mode != "screen":
@@ -157,7 +157,7 @@ class Agent:
         channel = "camera"
         try:
             require(
-                packet.qos == 1
+                packet.qos in (0, 1)
                 and not packet.retain
                 and len(packet.payload) <= 4096
                 and packet.topic == f"srv/{self.sn}/ctl"
@@ -168,7 +168,13 @@ class Agent:
                 raise ValueError("invalid correlation")
             stage = "decode"
             m = json.loads(packet.payload, object_pairs_hook=unique)
-            if m.get("v") == 2:
+            synthetic = self.desktop.control and m.get("type") in (
+                "pointer_move",
+                "mouse_click",
+                "key_event",
+            )
+            require(packet.qos == 1 or synthetic)
+            if m.get("v") == 2 or synthetic:
                 channel = "screen"
                 stage = "loopback"
                 require(self.local is not None)
@@ -263,7 +269,7 @@ class Agent:
                     self.frames[clip],
                     permitted,
                     report,
-                    name == "screen",
+                    name == "screen" and not self.desktop.control,
                     paced=self.motion == "paced",
                 )
             )
@@ -359,9 +365,10 @@ async def main():
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
     parser.add_argument("--camera-profile", choices=("default", "low"), default="default")
-    parser.add_argument("--motion", choices=("burst", "paced"))
+    parser.add_argument("--motion", choices=("burst", "paced", "control"))
     args = parser.parse_args()
     require(args.index <= 3 or args.mode == "screen")
+    require(not args.motion or args.mode == "screen")
     require(5 <= args.seconds <= 3600)
     sn = (ROOT / "inventory").read_text().splitlines()[args.index - 1]
     require(sn.isalnum() and sn.isascii())

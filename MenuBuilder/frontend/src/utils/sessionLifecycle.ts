@@ -33,7 +33,7 @@ export interface SessionConfig {
 export interface SessionCallbacks {
   onKeepaliveRequest: (deviceId: number, leaseId: string, signal?: AbortSignal) => Promise<void>;
   onReleaseRequest: (deviceId: number, leaseId: string, publisherOwned?: boolean) => Promise<void>;
-  onScopeChangeRequest?: (deviceId: number, scope: "stream" | "input") => Promise<void>;
+  onScopeChangeRequest?: (deviceId: number, scope: "stream", leaseId: string, stream: string) => Promise<void>;
   onSessionTerminated: (reason: string, details?: { code?: string; status?: number }) => void;
   onLeaseLost: (status: number, message: string) => void;
 }
@@ -148,7 +148,8 @@ export class SessionLifecycleCoordinator {
     // If scope downgrade is supported by BFF, notify it
     if (this.callbacks.onScopeChangeRequest) {
       try {
-        await this.callbacks.onScopeChangeRequest(this.currentSession.deviceId, "stream");
+        const { deviceId, leaseId, streamInstanceId } = this.currentSession;
+        await this.callbacks.onScopeChangeRequest(deviceId, "stream", leaseId, streamInstanceId);
       } catch (err) {
         console.warn(`[SessionLifecycle gen=${this.generation}] Scope downgrade warning:`, err);
       }

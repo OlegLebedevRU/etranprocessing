@@ -1,5 +1,12 @@
 # Remote control: UI → BFF → app1 → l4desk
 
+## Декабрь 2026
+
+[Текущий цикл управления](../../docs/etran_arch-remote-input-control.md). Один
+координатор видео, смена scope по lease_id и stream_instance_id, input_heartbeat
+только до BFF, понижение scope при отсоединении сокета. Старый WS keepalive
+совместим. [Стенд с синтетическим вводом](../../testtankmedia/README.md).
+
 ## Назначение
 Карта границ аренды/ввода; не смешивать media viewing с правом управлять desktop.
 

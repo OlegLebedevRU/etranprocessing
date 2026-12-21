@@ -78,9 +78,77 @@ async def test_owner_lease_looks_up_runtime_terminal_id() -> None:
     assert response.lease_id == "lease-1"
     assert mismatch.value.status_code == 400
     lookup.assert_awaited_once_with(3718)
+    assert upstream.await_args is not None
     assert upstream.await_args.kwargs["user"]["role"] == "l4desk_owner"
     assert upstream.await_args.kwargs["user"]["session_id"] == "jwt-session"
     upstream.assert_awaited_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("lease_id", "stream", "allowed", "expected"),
+    [
+        ("other", "active", True, 409),
+        ("test", "old", True, 409),
+        ("test", "active", False, 403),
+        ("test", "active", True, 200),
+    ],
+)
+async def test_scope_is_bound_to_desktop_and_policy(
+    lease_id, stream, allowed, expected
+) -> None:
+    from app.routers.video_control import (
+        ScopeUpgradeRequest,
+        change_device_control_scope,
+    )
+
+    terminal = Terminal(id=1, device_id=1, sn="test", org_id=3)
+    current = {
+        "lease_id": "test",
+        "stream_instance_id": "active",
+        "stream_state": "running",
+        "stream_mode": "desktop",
+        "active": True,
+    }
+    policy = SimpleNamespace(
+        evaluate_session_request=AsyncMock(
+            return_value=SimpleNamespace(
+                allowed=allowed, error_code="denied", reason="policy"
+            )
+        )
+    )
+    with (
+        patch(
+            "app.routers.video_control._verify_device_access",
+            new=AsyncMock(return_value=terminal),
+        ),
+        patch(
+            "app.routers.video_control.get_remote_session_policy", return_value=policy
+        ),
+        patch.object(
+            iot_client,
+            "remote_input_status",
+            new=AsyncMock(return_value={"lease": current}),
+        ),
+        patch.object(
+            iot_client,
+            "remote_input_change_scope",
+            new=AsyncMock(return_value={"scope": "input"}),
+        ) as upstream,
+    ):
+        body = ScopeUpgradeRequest(
+            scope="input", lease_id=lease_id, stream_instance_id=stream
+        )
+        user = {"role_id": 3, "org_id": 3}
+        if expected == 200:
+            result = await change_device_control_scope(1, body, user, AsyncMock())
+            assert result.lease_id == "test" and result.scope == "input"
+            upstream.assert_awaited_once()
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await change_device_control_scope(1, body, user, AsyncMock())
+            assert exc.value.status_code == expected
+            upstream.assert_not_awaited()
 
 
 @pytest.mark.anyio
@@ -119,6 +187,7 @@ async def test_owner_can_change_lease_scope_to_console() -> None:
 
     assert response.scope == "console"
     upstream.assert_awaited_once()
+    assert upstream.await_args is not None
     assert upstream.await_args.kwargs["org_id"] == 3
 
 

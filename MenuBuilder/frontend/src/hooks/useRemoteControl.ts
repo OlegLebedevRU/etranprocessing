@@ -2,8 +2,7 @@ import { openPortalChannel, type PortalChannel } from "../utils/portalSocket";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notification } from "antd";
 import {
-  acquireControlLease,
-  releaseControlLease,
+  changeControlScope,
   getNackMessage,
   ClickResult,
   ControlAgentStatus,
@@ -11,9 +10,6 @@ import {
   ControlWsInbound,
   ControlWsOutbound,
 } from "../api/video";
-
-// Roadmap note: in future versions, 'enable control' flow may negotiate ffmpeg parameters
-// (resolution/fps/without pad) over the control channel; currently alpha coordinate model accounts for presence.screen.
 
 export type RemoteControlStatus =
   | "idle"
@@ -29,7 +25,7 @@ export interface UseRemoteControlOptions {
   isSessionActive: boolean;
   leaseId?: string | null;
   streamMode?: string | null;
-  sharedLease?: boolean;
+  streamInstanceId?: string | null;
   onStreamState?: (event: { state?: string; reason?: string; stream_instance_id?: string; error?: import("../utils/sessionLifecycle").StreamStateEvent["error"] }) => void;
   onLeaseLost?: (reason: string) => void;
   onErrorMessage?: (msg: string) => void;
@@ -41,7 +37,7 @@ export function useRemoteControl({
   isSessionActive,
   leaseId,
   streamMode,
-  sharedLease = false,
+  streamInstanceId,
   onStreamState,
   onLeaseLost,
   onErrorMessage,
@@ -59,6 +55,10 @@ export function useRemoteControl({
   const helloTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeDeviceIdRef = useRef<number | null>(deviceId);
   activeDeviceIdRef.current = deviceId;
+  const identity = useRef({leaseId, streamInstanceId, isSessionActive});
+  identity.current = {leaseId,streamInstanceId,isSessionActive};
+  const attempt = useRef(0);
+  const cancelHello = useRef<(() => void) | null>(null);
 
   // Track currently held keys for safe release on teardown
   const pressedKeysRef = useRef<Set<number>>(new Set());
@@ -79,10 +79,6 @@ export function useRemoteControl({
     >
   >(new Map());
 
-  // Keepalive timer & last inbound message timestamp
-  const lastInboundTimeRef = useRef<number>(Date.now());
-  const keepaliveTimerRef = useRef<ReturnType<typeof setInterval>>(null);
-
   const clearMoveThrottle = () => {
     if (moveTimerRef.current) {
       clearTimeout(moveTimerRef.current);
@@ -99,12 +95,6 @@ export function useRemoteControl({
     pendingClicksRef.current.clear();
   };
 
-  const clearKeepalive = () => {
-    if (keepaliveTimerRef.current) {
-      clearInterval(keepaliveTimerRef.current);
-      keepaliveTimerRef.current = null;
-    }
-  };
 
   const sendWsMessage = useCallback((msg: ControlWsInbound): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -117,8 +107,10 @@ export function useRemoteControl({
   const disable = useCallback(
     async (reason = "normal") => {
       clearMoveThrottle();
+      ++attempt.current;
+      cancelHello.current?.();
+      cancelHello.current = null;
       clearPendingClicks();
-      clearKeepalive();
 
       if (helloTimeoutRef.current) {
         clearTimeout(helloTimeoutRef.current);
@@ -131,8 +123,6 @@ export function useRemoteControl({
         setBusyOwner(null);
       }
 
-      const currentLease = leaseRef.current;
-      const targetDeviceId = activeDeviceIdRef.current;
       leaseRef.current = null;
       setLease(null);
 
@@ -152,9 +142,6 @@ export function useRemoteControl({
       }
       pressedKeysRef.current.clear();
 
-      const isDetachingInput = sharedLease && isSessionActive && reason !== "session_stopped";
-
-      // Send release message if WS is open and detach handlers
       if (wsRef.current) {
         const socket = wsRef.current;
         wsRef.current = null;
@@ -162,13 +149,6 @@ export function useRemoteControl({
         socket.onclose = null;
         socket.onerror = null;
         socket.onmessage = null;
-        if (!isDetachingInput && socket.readyState === WebSocket.OPEN) {
-          try {
-            socket.send(JSON.stringify({ type: "release" }));
-          } catch {
-            // ignore
-          }
-        }
         try {
           socket.close();
         } catch {
@@ -176,74 +156,54 @@ export function useRemoteControl({
         }
       }
 
-      // Best-effort DELETE lease only if NOT a shared lease or NOT detaching input
-      if (!sharedLease && currentLease && targetDeviceId !== null) {
-        try {
-          await releaseControlLease(targetDeviceId, currentLease.lease_id);
-        } catch {
-          // best-effort
-        }
-      }
     },
-    [sharedLease, isSessionActive]
+    []
   );
 
+  const inputHeartbeat = useCallback((id: string) => {
+    if (leaseRef.current?.lease_id === id) sendWsMessage({ type: "input_heartbeat" });
+  }, [sendWsMessage]);
   const enable = useCallback(async (): Promise<boolean> => {
-    if (!deviceId || !isSessionActive) {
-      return false;
-    }
-
-    if (streamMode && streamMode !== "desktop") {
-      const msg = "Управление доступно только в режиме рабочего стола";
-      setErrorMessage(msg);
-      if (onErrorMessage) onErrorMessage(msg);
-      return false;
-    }
-
+    if (!deviceId || !isSessionActive || !leaseId || !streamInstanceId || wsRef.current || streamMode !== "desktop") return false;
+    const generation = ++attempt.current;
+    const current = () => generation === attempt.current && identity.current.isSessionActive &&
+      identity.current.leaseId === leaseId && identity.current.streamInstanceId === streamInstanceId &&
+      activeDeviceIdRef.current === deviceId;
     setStatus("acquiring");
     setErrorMessage(null);
     setBusyOwner(null);
 
     try {
-      // 1. Acquire control lease
-      const leaseData = await acquireControlLease(deviceId, "input");
-      if (activeDeviceIdRef.current !== deviceId) {
-        if (!sharedLease) {
-          void releaseControlLease(deviceId, leaseData.lease_id).catch(() => {});
-        }
+      const leaseData = await changeControlScope(deviceId, "input", leaseId, streamInstanceId);
+      if (leaseData.lease_id !== leaseId || leaseData.scope !== "input") throw new Error("Сменилась аренда экрана");
+      if (!current()) {
+        if (attempt.current === generation + 1) void changeControlScope(deviceId, "stream", leaseId, streamInstanceId).catch(() => {});
         return false;
       }
-
       leaseRef.current = leaseData;
       setLease(leaseData);
 
-      // 2. Open WebSocket
       const ws = openPortalChannel({ channel: "control", device: deviceId, lease: leaseData.lease_id });
       wsRef.current = ws;
 
-      // 3. Connect & wait for "hello"
       const helloPromise = new Promise<void>((resolve, reject) => {
+        cancelHello.current = () => reject(new Error("Управление отключено"));
         helloTimeoutRef.current = setTimeout(() => {
           helloTimeoutRef.current = null;
           reject(new Error("Таймаут инициализации WebSocket"));
         }, 5000);
 
-        ws.onopen = () => {
-          if (wsRef.current !== ws) return;
-          // Keepalive interval: send keepalive every 5s
-          lastInboundTimeRef.current = Date.now();
-          clearKeepalive();
-          keepaliveTimerRef.current = setInterval(() => {
-            sendWsMessage({ type: "keepalive" });
-          }, 5000);
-        };
-
         ws.onmessage = (event) => {
           if (wsRef.current !== ws) return;
-          lastInboundTimeRef.current = Date.now();
           try {
             const data: ControlWsOutbound = JSON.parse(event.data);
             if (data.type === "hello") {
+              if (!current() || data.lease_id !== leaseId) {
+                reject(new Error("Сменилась аренда экрана"));
+                return;
+              }
+              cancelHello.current = null;
+              inputHeartbeat(leaseId);
               if (helloTimeoutRef.current) {
                 clearTimeout(helloTimeoutRef.current);
                 helloTimeoutRef.current = null;
@@ -254,12 +214,13 @@ export function useRemoteControl({
             }
 
             if (data.type === "presence") {
+              const online = !data.stale && (data.online ?? data.status === "online");
               setPresence({
-                online: data.status === "online",
+                online,
                 desktop_available: data.desktop_available,
                 screen: data.screen,
               });
-              if (data.status === "offline") {
+              if (!online) {
                 setStatus("agent_offline");
               } else if (!data.desktop_available) {
                 setStatus("desktop_locked");
@@ -269,7 +230,12 @@ export function useRemoteControl({
               return;
             }
 
-            if (data.type === "click_result" || data.type === "action_result") {
+            if (data.type === "key_result" && data.result !== "injected") {
+              onErrorMessage?.(getNackMessage(data.code, data.message));
+              return;
+            }
+            if (data.type === "click_result" || data.type === "action_result" || data.type === "shortcut_result") {
+              if (data.client_ref && !pendingClicksRef.current.has(data.client_ref)) return;
               if (data.lease_id && leaseRef.current && data.lease_id !== leaseRef.current.lease_id) {
                 return;
               }
@@ -315,6 +281,14 @@ export function useRemoteControl({
             }
 
             if (data.type === "error") {
+              if (data.client_ref) {
+                const pending = pendingClicksRef.current.get(data.client_ref);
+                if (pending) {
+                  pendingClicksRef.current.delete(data.client_ref);
+                  clearTimeout(pending.timer);
+                  pending.resolve({ result: "nack", code: data.code, message: data.message });
+                }
+              }
               const msg = data.code === "rate_limited"
                 ? "Слишком частые действия"
                 : data.message || `Ошибка: ${data.code}`;
@@ -379,9 +353,9 @@ export function useRemoteControl({
       });
 
       await helloPromise;
-      return true;
+      return current() && wsRef.current === ws;
     } catch (err: any) {
-      if (activeDeviceIdRef.current !== deviceId) {
+      if (!current()) {
         return false;
       }
       const respData = err?.response?.data;
@@ -417,6 +391,9 @@ export function useRemoteControl({
         setErrorMessage(msg);
         if (onErrorMessage) onErrorMessage(msg);
       }
+      if (leaseRef.current?.lease_id === leaseId) {
+        void changeControlScope(deviceId, "stream", leaseId, streamInstanceId).catch(() => {});
+      }
       await disable("failed");
       return false;
     }
@@ -425,7 +402,8 @@ export function useRemoteControl({
     isSessionActive,
     leaseId,
     streamMode,
-    sharedLease,
+    streamInstanceId,
+    inputHeartbeat,
     disable,
     onErrorMessage,
     onClickResult,
@@ -485,27 +463,10 @@ export function useRemoteControl({
     [status, streamMode, sendWsMessage]
   );
 
-  const sendClick = useCallback(
-    async (
-      x: number,
-      y: number,
-      button: "left" | "right" = "left"
-    ): Promise<ClickResult> => {
-      if (status !== "active" || streamMode !== "desktop") {
-        return { result: "unconfirmed", message: "Управление не активно" };
-      }
-
-      const clampedX = Math.max(0, Math.min(65535, Math.round(x)));
-      const clampedY = Math.max(0, Math.min(65535, Math.round(y)));
-
-      // 1. Flush any pending move or send final move with same coordinates
-      clearMoveThrottle();
-      sendWsMessage({ type: "pointer_move", x: clampedX, y: clampedY });
-      lastMoveSentTimeRef.current = Date.now();
-
-      // 2. Prepare mouse_click with client_ref
-      const clientRef = `c_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
+  const sendConfirmed = useCallback(
+    async (command: Extract<ControlWsInbound, { type: "mouse_click" | "shortcut_action" }>): Promise<ClickResult> => {
+      if (status !== "active" || streamMode !== "desktop") return { result: "unconfirmed" };
+      const clientRef = crypto.randomUUID();
       return new Promise<ClickResult>((resolve) => {
         const timer = setTimeout(() => {
           pendingClicksRef.current.delete(clientRef);
@@ -524,14 +485,7 @@ export function useRemoteControl({
         }, 5000);
 
         pendingClicksRef.current.set(clientRef, { resolve, timer });
-
-        const sent = sendWsMessage({
-          type: "mouse_click",
-          x: clampedX,
-          y: clampedY,
-          button,
-          client_ref: clientRef,
-        });
+        const sent = sendWsMessage({ ...command, client_ref: clientRef });
 
         if (!sent) {
           clearTimeout(timer);
@@ -549,6 +503,15 @@ export function useRemoteControl({
     },
     [status, streamMode, sendWsMessage, onClickResult]
   );
+
+  const sendClick = useCallback((x: number, y: number, button: "left" | "right" = "left") => {
+    clearMoveThrottle();
+    const clamp = (n: number) => Math.max(0, Math.min(65535, Math.round(n)));
+    return sendConfirmed({ type: "mouse_click", x: clamp(x), y: clamp(y), button });
+  }, [sendConfirmed]);
+
+  const sendShortcut = useCallback((action: "f12" | "alt_f4" | "win_d") =>
+    sendConfirmed({ type: "shortcut_action", action }), [sendConfirmed]);
 
   const sendDrag = useCallback(
     (x: number, y: number, toX: number, toY: number) => {
@@ -569,56 +532,6 @@ export function useRemoteControl({
     [status, streamMode, sendWsMessage]
   );
 
-  const sendShortcut = useCallback(
-    async (action: "f12" | "alt_f4" | "win_d"): Promise<ClickResult> => {
-      if (status !== "active" || streamMode !== "desktop") {
-        return { result: "unconfirmed", message: "Управление не активно" };
-      }
-
-      const clientRef = `s_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-      return new Promise<ClickResult>((resolve) => {
-        const timer = setTimeout(() => {
-          pendingClicksRef.current.delete(clientRef);
-          const unconfResult: ClickResult = {
-            client_ref: clientRef,
-            result: "unconfirmed",
-            code: "ack_timeout",
-            message:
-              "Результат ввода не подтвержден. Проверьте изображение перед повторным действием.",
-          };
-          setLastClickResult(unconfResult);
-          if (onClickResult) {
-            onClickResult(unconfResult);
-          }
-          resolve(unconfResult);
-        }, 5000);
-
-        pendingClicksRef.current.set(clientRef, { resolve, timer });
-
-        const sent = sendWsMessage({
-          type: "shortcut_action",
-          action,
-          client_ref: clientRef,
-        });
-
-        if (!sent) {
-          clearTimeout(timer);
-          pendingClicksRef.current.delete(clientRef);
-          const failResult: ClickResult = {
-            result: "unconfirmed",
-            code: "send_failed",
-            message: "Не удалось отправить команду действия",
-          };
-          setLastClickResult(failResult);
-          if (onClickResult) onClickResult(failResult);
-          resolve(failResult);
-        }
-      });
-    },
-    [status, streamMode, sendWsMessage, onClickResult]
-  );
-
   // Auto-disable when session stops
   useEffect(() => {
     if (!isSessionActive && status !== "idle") {
@@ -636,17 +549,7 @@ export function useRemoteControl({
 
   // Cleanup on unmount, pagehide, or broadcast logout
   useEffect(() => {
-    const handleUnload = () => {
-      if (!sharedLease) {
-        const curLease = leaseRef.current;
-        const targetDevId = activeDeviceIdRef.current;
-        if (curLease && targetDevId !== null) {
-          const url = `/api/v1/video/devices/${targetDevId}/control/lease/${curLease.lease_id}`;
-          navigator.sendBeacon?.(url);
-        }
-      }
-    };
-    window.addEventListener("beforeunload", handleUnload);
+    const handleUnload = () => void disable("pagehide");
     window.addEventListener("pagehide", handleUnload);
 
     const channel =
@@ -663,7 +566,6 @@ export function useRemoteControl({
     }
 
     return () => {
-      window.removeEventListener("beforeunload", handleUnload);
       window.removeEventListener("pagehide", handleUnload);
       if (channel) {
         channel.close();
@@ -682,6 +584,7 @@ export function useRemoteControl({
       busyOwner,
       enable,
       disable,
+      inputHeartbeat,
       sendMove,
       sendClick,
       sendDrag,
@@ -699,6 +602,7 @@ export function useRemoteControl({
       busyOwner,
       enable,
       disable,
+      inputHeartbeat,
       sendMove,
       sendClick,
       sendDrag,

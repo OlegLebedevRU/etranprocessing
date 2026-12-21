@@ -270,6 +270,48 @@ def test_desktop_contract(monkeypatch):
     assert not desk.active
 
 
+def test_synthetic_input_requires_live_exclusive_display(monkeypatch):
+    import time
+
+    from desktop import Desktop
+
+    desk = Desktop("test", control=True)
+    view = desk.status(1, False)
+    assert "media_channels_v1" not in view["capabilities"]
+    assert view["inventory"]["displays"][0]["policy"] == "input"
+    monkeypatch.setattr(time, "time_ns", lambda: 100000000000)
+    desk.active = dict(lease_id=ctl.uid(), stream_instance_id=ctl.uid(), issued_at_ms=99000)
+    desk.deadline = 3000
+
+    def send(action="mouse_click", **patch):
+        msg: dict = dict(
+            desk.active,
+            issued_at_ms=99000,
+            v=1,
+            sn="test",
+            desktop_id=desk.display,
+            source_id=desk.display,
+            command_id=ctl.uid(),
+            type=action,
+            expires_at_ms=101000,
+            x=100,
+            y=123,
+            button="left",
+        )
+        msg.update(patch)
+        return desk.receive(msg, msg["command_id"].encode(), 500)
+
+    assert send("pointer_move") is None
+    assert (send() or {})["result"] == "injected"
+    assert (send("key_event", kind="up", vk=37) or {})["result"] == "injected"
+    for field in ("lease_id", "stream_instance_id", "source_id", "desktop_id"):
+        with pytest.raises(ValueError):
+            send(**{field: ctl.uid()})
+    desk.expire(3000)
+    with pytest.raises(ValueError):
+        send(lease_id=ctl.uid(), stream_instance_id=ctl.uid())
+
+
 def test_screen_expiry_without_next_command():
     from desktop import Desktop
 

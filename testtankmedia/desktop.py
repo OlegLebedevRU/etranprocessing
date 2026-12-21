@@ -1,4 +1,4 @@
-"""View-only l4desk CTL v2 emulator for a synthetic, pre-encoded display."""
+"""Synthetic CTL desktop. The optional input sink never calls OS input APIs."""
 
 import time
 
@@ -11,7 +11,9 @@ DISPLAY = "disp:l4rt2-primary"
 
 
 class Desktop:
-    def __init__(self, sn: str):
+    def __init__(self, sn: str, *, control: bool = False):
+        self.control = control
+        self.display = "disp:tank-primary" if control else DISPLAY
         self.sn = sn
         self.boot = uid()
         self.revision = uid()
@@ -25,16 +27,18 @@ class Desktop:
         if online:
             msg["desktop_available"] = True
             msg["session_id"] = 1
-            msg["capabilities"] += ["video_contract_v2", "media_channels_v1"]
+            msg["capabilities"].append("video_contract_v2")
+            if not self.control:
+                msg["capabilities"].append("media_channels_v1")
             msg["inventory"]["displays"] = [
                 dict(
-                    desktop_id=DISPLAY,
+                    desktop_id=self.display,
                     primary=True,
                     session_id=1,
                     name=f"Tank Desktop {index}",
                     width=1920,
                     height=1080,
-                    policy="view",
+                    policy="input" if self.control else "view",
                 )
             ]
             if not camera:
@@ -57,7 +61,7 @@ class Desktop:
             capability_revision=self.revision,
             checked_at_ms=wall,
             valid_until_ms=wall + 59000,
-            source_id=DISPLAY,
+            source_id=self.display,
             binding=dict(
                 process_arch="x64",
                 adapter_id="tank",
@@ -85,18 +89,46 @@ class Desktop:
         self.expire(now)
         wall = time.time_ns() // 1000000
         key = valid_id(m["command_id"])
-        require(m["sn"] == self.sn and m["v"] == 2 and correlation == key.encode())
+        require(m["sn"] == self.sn and correlation == key.encode())
         issued = integer(m["issued_at_ms"])
         require(issued <= wall + 1000 and wall < integer(m["expires_at_ms"]) <= issued + 35000)
         kind = m["type"]
+        is_input = kind in ("pointer_move", "mouse_click", "key_event")
+        require(m["v"] == (1 if is_input else 2))
+        if is_input:
+            require(
+                self.control
+                and self.active
+                and issued >= self.active["issued_at_ms"]
+                and m["lease_id"] == self.active["lease_id"]
+                and m["stream_instance_id"] == self.active["stream_instance_id"]
+                and m["desktop_id"] == self.display
+                and (kind == "key_event" or m["source_id"] == self.display)
+            )
+            if kind == "key_event":
+                require(m["kind"] in ("down", "up") and m["vk"] == 37 and not m.get("text"))
+            else:
+                require(all(0 <= integer(m[k]) <= 65535 for k in ("x", "y")))
+                require(kind == "pointer_move" or m["button"] == "left")
         if key in self.receipts:
             original, response = self.receipts[key]
             require(m == original and (kind != "stream_start" or m == self.active))
             return response
         response = None
-        if kind == "inventory_get":
+        if is_input:
+            if kind != "pointer_move":
+                response = dict(
+                    v=1,
+                    type="ack",
+                    sn=self.sn,
+                    lease_id=m["lease_id"],
+                    stream_instance_id=m["stream_instance_id"],
+                    command_id=key,
+                    result="injected",
+                )
+        elif kind == "inventory_get":
             require(
-                m.get("source_id") in (DISPLAY, None)
+                m.get("source_id") in (self.display, None)
                 and m.get("profile_id") in (None, "low", "default")
             )
             response = dict(
@@ -131,7 +163,7 @@ class Desktop:
                     == dict(
                         contract_version=3,
                         source_type="desktop",
-                        source_id=DISPLAY,
+                        source_id=self.display,
                         descriptor_revision=valid_id(d["descriptor_revision"]),
                         geometry_generation=1,
                         profile_id=d["profile_id"],
@@ -174,7 +206,7 @@ class Desktop:
                         stream_instance_id=stream,
                         command_id=key,
                         result="stopped" if stopped else "renewed",
-                        code="media_channels_v1",
+                        code=None if self.control else "media_channels_v1",
                     )
                     if not stopped:
                         response["applied_deadline_ms"] = m["lease_expires_at_ms"]

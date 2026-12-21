@@ -116,7 +116,7 @@ describe("SessionLifecycleCoordinator & Reproduction Tests", () => {
 
     // Verify lease was NOT released!
     expect(releaseMock).not.toHaveBeenCalled();
-    expect(scopeMock).toHaveBeenCalledWith(773, "stream");
+    expect(scopeMock).toHaveBeenCalledWith(773, "stream", "lease-773-abc", "inst-1");
     expect(coordinator.isActive).toBe(true);
 
     // Advance another 5 seconds -> second keepalive fires normally (no 404 because lease was not deleted!)

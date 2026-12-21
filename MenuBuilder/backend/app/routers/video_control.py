@@ -34,6 +34,7 @@ from app.auth import (
 )
 from app.config import settings
 from app.database import async_session, get_db
+from app.models import Terminal
 from app.models_l4desk import L4DeskRemoteSession
 from app.repositories.l4desk_repository import L4DeskRepository
 from app.routers.video import (
@@ -256,6 +257,8 @@ class LeaseAcquireRequest(BaseModel):
 
 class ScopeUpgradeRequest(BaseModel):
     scope: str
+    lease_id: str | None = None
+    stream_instance_id: str | None = None
 
 
 class ControlLeaseResponse(BaseModel):
@@ -669,6 +672,31 @@ async def console_admission(
     )
 
 
+async def _check_session_policy(
+    user: dict[str, Any],
+    org_id: int,
+    terminal: Terminal,
+    db: AsyncSession,
+    session_type_for_scope: str,
+) -> None:
+    policy = get_remote_session_policy(user)
+    decision = await policy.evaluate_session_request(
+        tenant_id=org_id,
+        terminal=terminal,
+        session_type=session_type_for_scope,
+        user=user,
+        db=db,
+    )
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": decision.error_code or "policy_denied",
+                "message": decision.reason or "Сессия отклонена политикой",
+            },
+        )
+
+
 @router.post(
     "/devices/{device_id}/control/lease",
     response_model=ControlLeaseResponse,
@@ -731,23 +759,8 @@ async def acquire_device_control_lease(
     terminal = await _verify_device_access(device_id, user, db, require_active=True)
     org_id = terminal.org_id if user.get("is_superuser") else resolve_org_id(user)
 
-    policy = get_remote_session_policy(user)
     session_type_for_scope = "console" if scope == "console" else "video"
-    decision = await policy.evaluate_session_request(
-        tenant_id=org_id,
-        terminal=terminal,
-        session_type=session_type_for_scope,
-        user=user,
-        db=db,
-    )
-    if not decision.allowed:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "code": decision.error_code or "policy_denied",
-                "message": decision.reason or "Сессия отклонена политикой",
-            },
-        )
+    await _check_session_policy(user, org_id, terminal, db, session_type_for_scope)
 
     repo = L4DeskRepository(db)
     channel = body.channel if body and scope == "stream" else None
@@ -888,7 +901,24 @@ async def change_device_control_scope(
             detail="Нет активной аренды для изменения scope",
         )
     lease_id = str(lease_info["lease_id"])
+    if (body.lease_id is not None and body.lease_id != lease_id) or (
+        body.stream_instance_id is not None
+        and body.stream_instance_id != str(lease_info.get("stream_instance_id") or "")
+    ):
+        raise HTTPException(409, "stream_mismatch")
 
+    if body.scope == "input":
+        if (
+            lease_info.get("media_channel", "exclusive") != "exclusive"
+            or lease_info.get("stream_mode") in ("usb-camera", "camera")
+            or body.stream_instance_id is not None
+            and (
+                lease_info.get("stream_mode") != "desktop"
+                or lease_info.get("stream_state") != "running"
+            )
+        ):
+            raise HTTPException(409, "desktop_not_running")
+        await _check_session_policy(user, org_id, terminal, db, "video")
     res = await iot_client.remote_input_change_scope(
         lease_id=lease_id,
         scope=body.scope,
@@ -2042,7 +2072,7 @@ async def control_ws_proxy(
     ws_headers = {k: v for k, v in raw_headers.items() if k.lower() != "content-type"}
 
     click_count = 0
-    click_results: list[dict[str, Any]] = []
+    results = {"injected": 0, "nack": 0, "unconfirmed": 0}
     close_reason = "normal"
     upstream_close_code: int | None = None
 
@@ -2055,9 +2085,17 @@ async def control_ws_proxy(
 
             async def browser_to_upstream() -> None:
                 nonlocal click_count, close_reason
+                # A negotiated input heartbeat belongs to this logical channel only.
+                # It must never extend media time or publish a lease_renew.
+                deadline = None
+                loop = asyncio.get_running_loop()
                 while True:
                     try:
-                        raw_msg = await websocket.receive_text()
+                        async with asyncio.timeout_at(deadline):
+                            raw_msg = await websocket.receive_text()
+                    except TimeoutError:
+                        close_reason = "input_heartbeat_timeout"
+                        break
                     except WebSocketDisconnect:
                         close_reason = "browser_disconnect"
                         break
@@ -2068,6 +2106,9 @@ async def control_ws_proxy(
                     try:
                         data = json.loads(raw_msg)
                         msg_type = data.get("type") if isinstance(data, dict) else None
+                        if msg_type == "input_heartbeat" and has_stream_lease:
+                            deadline = loop.time() + 20
+                            continue
                         if msg_type == "pointer_move":
                             validated = WsInboundMove.model_validate(data)
                         elif msg_type == "mouse_click":
@@ -2182,7 +2223,7 @@ async def control_ws_proxy(
                         break
 
             async def upstream_to_browser() -> None:
-                nonlocal click_results, close_reason, upstream_close_code
+                nonlocal close_reason, upstream_close_code
                 while True:
                     try:
                         raw_msg = await upstream_ws.recv()
@@ -2201,7 +2242,12 @@ async def control_ws_proxy(
                         parsed = json.loads(raw_msg)
                         if isinstance(parsed, dict):
                             out_type = parsed.get("type")
-                            if out_type in ("click_result", "action_result"):
+                            if out_type in (
+                                "click_result",
+                                "action_result",
+                                "shortcut_result",
+                                "key_result",
+                            ):
                                 parsed_lease = parsed.get("lease_id")
                                 if parsed_lease and str(parsed_lease) != lease_id:
                                     logger.warning(
@@ -2211,14 +2257,9 @@ async def control_ws_proxy(
                                         lease_id,
                                     )
                                     continue
-                                click_results.append(
-                                    {
-                                        "command_id": parsed.get("command_id"),
-                                        "result": parsed.get("result"),
-                                        "code": parsed.get("code"),
-                                        "latency_ms": parsed.get("latency_ms"),
-                                    }
-                                )
+                                outcome = parsed.get("result")
+                                if outcome in results:
+                                    results[outcome] += 1
                             elif out_type == "lease_revoked":
                                 close_reason = "lease_revoked"
                                 logger.info(
@@ -2306,7 +2347,7 @@ async def control_ws_proxy(
             close_reason,
             upstream_close_code,
             click_count,
-            click_results,
+            results,
         )
 
 

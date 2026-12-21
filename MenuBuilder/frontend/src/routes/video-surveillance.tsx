@@ -325,11 +325,12 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   const coordinatorRef = useRef<SessionLifecycleCoordinator>(
     new SessionLifecycleCoordinator({
       onKeepaliveRequest: async (deviceId, leaseId, signal) => {
+        rcRef.current.inputHeartbeat(leaseId);
         await keepaliveControlLease(deviceId, leaseId, signal);
       },
       onReleaseRequest: releasePublisher,
-      onScopeChangeRequest: async (deviceId, scope) => {
-        await changeControlScope(deviceId, scope);
+      onScopeChangeRequest: async (deviceId, scope, leaseId, stream) => {
+        await changeControlScope(deviceId, scope, leaseId, stream);
       },
       onSessionTerminated: (reason, details) => {
         terminalFailureRef.current = details?.code === "failed";
@@ -393,7 +394,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     isSessionActive,
     leaseId: activeLeaseId,
     streamMode: activeStream?.mode,
-    sharedLease: true,
+    streamInstanceId: activeStream?.stream_instance_id,
     onStreamState: (event) => {
       coordinatorRef.current.handleStreamStateEvent(event);
     },
@@ -455,7 +456,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         const cameras: CameraSource[] = inv?.cameras || [];
 
         // Fallback если дисплей не вернулся, но агент сообщает screen
-        if (!cameraOnly && displays.length === 0 && snapshot?.agent?.screen) {
+        if (!cameraOnly && !inv?.displays?.length && snapshot?.agent?.screen) {
           const sc = snapshot.agent.screen;
           const w = sc.virtual_width || 1920;
           const h = sc.virtual_height || 1080;
@@ -923,6 +924,13 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         message.warning("Управление мышью доступно только в подтверждённом режиме рабочего стола");
         return;
       }
+      const display = inventory?.displays.find(d =>
+        d.id === activeStream?.source_id || d.desktop_id === activeStream?.source_id
+      );
+      if (!activeLeaseId || display?.policy === "view" || display?.policy === "denied") {
+        message.warning("Этот экран доступен только для просмотра");
+        return;
+      }
       try {
         if (await rc.enable()) {
           message.success("Управление активировано");
@@ -937,16 +945,16 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   useEffect(() => {
     const handleUnload = () => {
       const cur = leaseRef.current;
-      if (cur) {
-        const url = `/api/v1/video/devices/${cur.deviceId}/control/lease/${cur.id}`;
-        navigator.sendBeacon?.(url);
-      }
+      if (!cur) return;
+      leaseRef.current = null;
+      void fetch(`/api/v1/video/devices/${cur.deviceId}/control/lease/${cur.id}`, {
+        method: "DELETE", keepalive: true, headers: { "X-Requested-With": "XMLHttpRequest" },
+      }).catch(() => {});
     };
-    window.addEventListener("beforeunload", handleUnload);
     window.addEventListener("pagehide", handleUnload);
 
     return () => {
-      window.removeEventListener("beforeunload", handleUnload);
+
       window.removeEventListener("pagehide", handleUnload);
       stopSessionRef.current();
     };

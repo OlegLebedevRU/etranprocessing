@@ -30,7 +30,8 @@ async function portal(page: Page, probe?: { viewers: number; step: number }) {
       connection: { last_checked_result: true }, device_tags: [{ tag: "sys", value: "windows" }] }], pages: 1, total: 1, stats: {} };
     if (path === "/api/settings/terminals") data = { items: [{ id: 1, device_id: 773, sn: "fixture-773", is_active: true }], total_count: 1 };
     if (path.endsWith("/inventory")) data = { displays: [{ id: "display:fixture", name: "Fixture display", width: 1920, height: 1080, is_primary: true, policy: "input" }, { id: "display:second", name: "Second display", policy: "view" }], cameras: [] };
-    if (path.endsWith("/control/status")) data = { agent: { online: true }, lease: { active: false } };
+    if (path.endsWith("/control/status")) data = { agent: { online: true, desktop_available: true }, lease: { active: false } };
+    if (path.endsWith("/control/scope")) data = { ...request.postDataJSON(), keepalive_sec: 15 };
     if (path.endsWith("/control/lease") && request.method() === "POST") {
       await new Promise<void>(resolve => { completeLease = resolve; });
       data = { lease_id: "11111111-1111-4111-8111-111111111111", keepalive_sec: 10 };
@@ -72,6 +73,43 @@ for (const [leaseDelay, startDelay] of [[0, 35000], [9000, 115000]]) {
     await expect(page.getByText("Время запуска истекло.", { exact: false })).toHaveCount(0);
   });
 }
+
+test("one lease renews while input attaches and detaches", async ({page}) => {
+  const commands: string[] = [];
+  let renewals = 0;
+  await page.routeWebSocket("**/portal/ws", socket => {
+    socket.onMessage(raw => {
+      const { id, op, channel, lease, data } = JSON.parse(String(raw));
+      if (op === "data") commands.push(JSON.parse(data).type);
+      if (op !== "open") return;
+      socket.send(JSON.stringify({id,op}));
+      const reply = (value: object) => socket.send(JSON.stringify({id, op:"data", data:JSON.stringify(value)}));
+      if (channel === "control") {
+        reply({type:"hello", lease_id:lease});
+        reply({type:"presence",online:true,desktop_available:true,stale:false});
+      }
+      if (channel === "renew") { renewals++; reply({status:200}); }
+    });
+  });
+  const state = await portal(page);
+  await page.getByRole("button", {name:/Fixture display/}).click();
+  await expect.poll(()=>state.posts.length).toBeGreaterThan(0);
+  state.lease();
+  await expect.poll(()=>state.posts.some(p=>p.path.endsWith("/stream/start"))).toBe(true);
+  state.start();
+  await expect.poll(state.signaling).toBe(1);
+  await page.getByRole("button",{name:"Включить управление", exact:true}).click({timeout:5000});
+  await expect(page.getByRole("button",{name:"Отключить управление",exact:true})).toBeEnabled();
+  await page.clock.fastForward(5000);
+  await expect.poll(()=>renewals).toBe(1);
+  expect(commands).toEqual(["input_heartbeat","input_heartbeat"]);
+  await page.getByRole("button",{name:"Отключить управление",exact:true}).click();
+  await expect.poll(()=>state.posts.filter(p=>p.path.endsWith("/control/scope")).map(p=>p.body.scope)).toEqual(["input","stream"]);
+  await page.clock.fastForward(5000);
+  await expect.poll(()=>renewals).toBe(2);
+  expect(state.posts.filter(p=>p.path.endsWith("/control/lease"))).toHaveLength(1);
+  expect(commands).toHaveLength(2);
+});
 
 test("cancelled desktop START cannot attach its late response", async ({ page }) => {
   const state = await portal(page);
