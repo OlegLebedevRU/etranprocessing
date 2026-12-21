@@ -1,24 +1,41 @@
 """Annex B access units to RFC 6184 and the camera's L4RTP/1 tunnel."""
 
 import asyncio
-import re
+import mmap
 import secrets
 import ssl
 import struct
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 FPS = 20
 SCREEN_FPS = 15
 PT = 97
 MTU = 1180
+BURST_PACKETS = 16
+BURST_INTERVAL = 0.003
 
 
-def read_clip(path: Path) -> list[list[bytes]]:
+def annex_b(path: Path) -> Iterator[memoryview]:
+    # Each agent retains views into the same read-only file-backed pages.
+    with path.open("rb") as f:
+        data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    view = memoryview(data)
+    start = 0
+    while (pos := data.find(b"\x00\x00\x01", start)) >= 0:
+        end = pos - 1 if pos and data[pos - 1] == 0 else pos
+        if start and end > start:
+            yield view[start:end]
+        start = pos + 3
+    if start and start < len(data):
+        yield view[start:]
+
+
+def read_clip(path: Path, phase: int = 0) -> list[list[memoryview]]:
     fps = SCREEN_FPS if path.name.startswith("screen") else FPS
-    frames: list[list[bytes]] = []
-    for nal in re.split(rb"\x00{2,}\x01", path.read_bytes()):
+    frames: list[list[memoryview]] = []
+    for nal in annex_b(path):
         if not nal:
             continue
         kind = nal[0] & 31
@@ -28,16 +45,18 @@ def read_clip(path: Path) -> list[list[bytes]]:
             if kind == 7 and nal[1:4].hex() != "640033":
                 raise ValueError("unexpected SPS profile")
             frames[-1].append(nal)
-    if len(frames) != 15 * fps:
-        raise ValueError("expected 15 seconds at the declared frame rate")
+    duration = 30 if path.name == "screen-motion.h264" else 15
+    if len(frames) != duration * fps:
+        raise ValueError("unexpected clip duration")
     for n, frame in enumerate(frames):
         kinds = [nal[0] & 31 for nal in frame]
         if not kinds or kinds[-1] != (1 if n % fps else 5) or (not n % fps and kinds[:2] != [7, 8]):
             raise ValueError("bad access unit")
-    return frames
+    offset = phase % duration * fps
+    return frames[offset:] + frames[:offset]
 
 
-def payloads(nal: bytes) -> Iterator[bytes]:
+def payloads(nal: bytes | memoryview) -> Iterator[bytes | memoryview]:
     if len(nal) <= MTU:
         yield nal
         return
@@ -55,10 +74,15 @@ class Packetizer:
         self.ssrc = secrets.randbits(32)
         self.packets = 0
 
-    def frame(self, unit: list[bytes]) -> bytes:
+    def batches(
+        self, unit: Sequence[bytes | memoryview], paced: bool = False
+    ) -> Iterator[bytearray]:
         result = bytearray()
         chunks = [chunk for nal in unit for chunk in payloads(nal)]
         for idx, data in enumerate(chunks):
+            if paced and idx and idx % BURST_PACKETS == 0:
+                yield result
+                result = bytearray()
             marker = 128 if idx == len(chunks) - 1 else 0
             result.extend(
                 struct.pack(
@@ -77,17 +101,18 @@ class Packetizer:
             self.seq = (self.seq + 1) & 65535
             self.packets += 1
         self.timestamp = (self.timestamp + self.step) & 0xFFFFFFFF
-        return bytes(result)
+        yield result
 
 
 async def forward(
     host: str,
     ctx: ssl.SSLContext,
     sn: str,
-    frames: list[list[bytes]],
+    frames: list[list[memoryview]],
     allowed: Callable[[], bool],
     report: Callable[..., None],
     desktop: bool = False,
+    paced: bool = False,
 ):
     async with asyncio.timeout(4):
         reader, writer = await asyncio.open_connection(host, 8443, ssl=ctx, server_hostname=host)
@@ -107,13 +132,15 @@ async def forward(
                 raise ConnectionError("ingress disconnected")
             if n / fps + 0.5 < time.monotonic() - start:
                 raise TimeoutError("media pacing stalled")
-            block = sender.frame(frames[n % len(frames)])
-            if not allowed():
-                break
-            writer.write(block)
-            await asyncio.wait_for(writer.drain(), 0.45)
+            for batch, block in enumerate(sender.batches(frames[n % len(frames)], paced)):
+                if batch:
+                    await asyncio.sleep(BURST_INTERVAL)
+                if not allowed():
+                    return
+                writer.write(block)
+                await asyncio.wait_for(writer.drain(), 0.45)
+                size += len(block)
             n += 1
-            size += len(block)
             if n == 1 or n % (5 * fps) == 0:
                 report(
                     "sent",

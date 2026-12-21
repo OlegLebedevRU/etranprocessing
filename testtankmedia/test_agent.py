@@ -18,7 +18,7 @@ def test_reassembly():
     sender = Packetizer()
     sender.seq = 65535
     sender.timestamp = 4294967295
-    block = sender.frame([b"\x67abcd", nal])
+    block = b"".join(sender.batches([b"\x67abcd", nal]))
     for n in range(1 + len(parts)):
         kind, flag, size, v, pt, seq, ts, _ = struct.unpack_from("!BBHBBHII", block)
         assert (kind, flag, v, pt & 127, seq, ts) == (
@@ -288,3 +288,55 @@ def test_screen_expiry_without_next_command():
     task.cancel.assert_called_once()
     agent.log.assert_called_once_with("expired", channel="screen")
     agent.camera.expire.assert_not_called()
+
+
+def test_mapped_motion_starts_at_independent_idr():
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as work:
+        check_motion_phase(Path(work))
+
+
+def check_motion_phase(tmp_path):
+    from media import read_clip
+
+    start = b"\x00\x00\x01"
+    path = tmp_path / "screen-motion.h264"
+    parts = []
+    for n in range(450):
+        parts.append(b"\x00" + start + b"\x09\xf0")
+        if n % 15 == 0:
+            parts.extend(
+                [
+                    start + b"\x67\x64\x00\x33",
+                    start + b"\x68\xaa",
+                    start + b"\x65" + bytes([1 + n // 15]) + b"x" * 1600,
+                ]
+            )
+        else:
+            parts.append(start + b"\x41\xff")
+    path.write_bytes(b"".join(parts))
+    frames = read_clip(path, phase=28)
+    assert len(frames) == 450 and frames[0][-1][1] == 29 and frames[30][-1][1] == 1
+    assert frames[0][-1].readonly
+    assert b"".join(Packetizer(15).batches(frames[0]))
+    frames.clear()
+
+
+@pytest.mark.parametrize("packets", [1, 16, 17, 32, 119])
+def test_pacing_keeps_wire_identity(packets):
+    from copy import copy
+
+    from media import BURST_PACKETS
+
+    sender = Packetizer(15)
+    sender.seq = 65533
+    paced = copy(sender)
+    frame = [b"\x65" + b"x" * ((MTU - 2) * packets)]
+    baseline = list(sender.batches(frame))
+    groups = list(paced.batches(frame, paced=True))
+    assert len(baseline) == 1
+    assert len(groups) == (packets + BURST_PACKETS - 1) // BURST_PACKETS
+    assert b"".join(groups) == baseline[0]
+    assert (paced.timestamp, paced.seq, paced.packets) == (sender.timestamp, sender.seq, packets)

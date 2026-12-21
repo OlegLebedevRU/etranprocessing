@@ -29,7 +29,7 @@ type config struct {
 
 func (c config) valid() bool {
 	u, err := url.Parse(c.URL)
-	if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || u.Path != "/janus-ws" || u.RawQuery != "" || u.Fragment != "" || c.Seconds < 10 || c.Seconds > 300 || len(c.Targets) < 1 || len(c.Targets) > 15 {
+	if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || u.Path != "/janus-ws" || u.RawQuery != "" || u.Fragment != "" || c.Seconds < 10 || c.Seconds > 1800 || len(c.Targets) < 1 || len(c.Targets) > 15 {
 		return false
 	}
 	devices, mounts := map[int]bool{}, map[int]bool{}
@@ -258,6 +258,15 @@ func snapshot(vs []viewer) []metrics {
 	}
 	return result
 }
+func healthy(before, after []metrics, seconds float64) bool {
+	for i, m := range after {
+		if m.AgeMs > 1500 || m.Keyframes <= before[i].Keyframes || float64(m.Frames-before[i].Frames) < seconds*13 {
+			return false
+		}
+	}
+	return true
+}
+
 func run(c config, in *json.Decoder) bool {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -274,12 +283,27 @@ func run(c config, in *json.Decoder) bool {
 	out := json.NewEncoder(os.Stdout)
 	n := 0
 	ok := false
-	var before []metrics
+	var before, previous []metrics
+	var started, checked time.Time
+	interval := time.NewTicker(30 * time.Second)
+	defer interval.Stop()
 loop:
 	for {
 		select {
 		case <-ctx.Done():
 			break loop
+		case <-interval.C:
+			if previous == nil {
+				continue
+			}
+			now := time.Now()
+			current := snapshot(vs)
+			good := healthy(previous, current, now.Sub(checked).Seconds())
+			_ = out.Encode(msg{"event": "interval", "seconds": int(now.Sub(started).Round(time.Second) / time.Second), "ok": good, "viewers": current})
+			if !good {
+				break loop
+			}
+			previous, checked = current, now
 		case <-timer.C:
 			ok = n == len(vs)
 			break loop
@@ -287,6 +311,10 @@ loop:
 			n++
 			if n == len(vs) {
 				before = snapshot(vs)
+				previous = before
+				started = time.Now()
+				checked = started
+				interval.Reset(30 * time.Second)
 				_ = out.Encode(msg{"event": "ready", "viewers": before})
 				timer.Reset(time.Duration(c.Seconds) * time.Second)
 			}
@@ -295,11 +323,7 @@ loop:
 	after := snapshot(vs)
 	cancel()
 	group.Wait()
-	for i, m := range after {
-		if !ok || m.AgeMs > 1500 || m.Keyframes <= before[i].Keyframes || m.Frames-before[i].Frames < int64(c.Seconds*13) {
-			ok = false
-		}
-	}
+	ok = ok && healthy(before, after, float64(c.Seconds))
 	_ = out.Encode(msg{"event": "finish", "ok": ok, "viewers": after})
 	return ok
 }

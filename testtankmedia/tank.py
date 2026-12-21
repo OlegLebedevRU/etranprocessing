@@ -225,9 +225,11 @@ def wait_for(target, timeout, expected):
         time.sleep(0.35)
 
 
-def launch(seconds, mode="camera", camera_profile="default", count=3):
+def launch(seconds, mode="camera", camera_profile="default", count=3, motion=None):
     import shutil
 
+    if motion and mode != "screen":
+        raise TankError("motion requires screen mode")
     if not 1 <= count <= (MAX_SCREENS if mode == "screen" else 3):
         raise TankError("only screen runs support more than three devices")
 
@@ -236,7 +238,8 @@ def launch(seconds, mode="camera", camera_profile="default", count=3):
         path = RUNS / key / "meta.json" if key else None
         meta = json.loads(path.read_text()) if path and path.is_file() else {}
         if (
-            meta.get("count", 3) != count
+            meta.get("motion") != motion
+            or meta.get("count", 3) != count
             or meta.get("mode", "camera") != mode
             or meta.get("camera_profile", "default") != camera_profile
         ):
@@ -245,6 +248,10 @@ def launch(seconds, mode="camera", camera_profile="default", count=3):
     report, host = doctor()
     if count > len(report["devices"]):
         raise TankError("insufficient enrolled identities")
+    if motion:
+        from media import read_clip
+
+        read_clip(ROOT / "screen-motion.h264")
     key = uuid4().hex
     folder = RUNS / key
     folder.mkdir()
@@ -252,6 +259,7 @@ def launch(seconds, mode="camera", camera_profile="default", count=3):
     meta = dict(
         mode=mode,
         count=count,
+        motion=motion,
         camera_profile=camera_profile,
         started_at=started.isoformat(timespec="seconds"),
         seconds=seconds,
@@ -285,6 +293,7 @@ def launch(seconds, mode="camera", camera_profile="default", count=3):
         mode,
         camera_profile,
         str(count),
+        *(["--motion", motion] if motion else []),
     )
     previous = sorted(
         (
@@ -335,6 +344,7 @@ def arguments():
         if action in ("wait", "stop", "status", "logs"):
             cmd.add_argument("--run-id")
         if action == "start":
+            cmd.add_argument("--motion", choices=("burst", "paced"))
             cmd.add_argument("--count", type=bounded(1, MAX_SCREENS), default=3)
             cmd.add_argument("--camera-profile", choices=("low", "default"), default="default")
             cmd.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
@@ -382,7 +392,9 @@ def run(args: argparse.Namespace) -> dict:
         return wait_for(args.target, args.timeout, args.run_id or current())
     with locked():
         if args.action == "start":
-            key, created = launch(args.seconds, args.mode, args.camera_profile, args.count)
+            key, created = launch(
+                args.seconds, args.mode, args.camera_profile, args.count, args.motion
+            )
             if not key:
                 raise TankError("active unit without run ID")
             try:

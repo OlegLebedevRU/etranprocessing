@@ -1,4 +1,5 @@
 // Run from the operator's PC. Keep the existing browser and its cookies there.
+import { showScreens } from "./preview.mjs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -12,7 +13,11 @@ const { chromium } = createRequire(
 const env = process.env,
   count = Number(process.argv[2]),
   seconds = Number(process.argv[3]),
-  profile = process.argv[4] ?? "low";
+  workload = process.argv[4] ?? "low",
+  profile = ["motion", "paced"].includes(workload) ? "default" : workload,
+  visible = Number(process.argv[5] ?? 0),
+  remoteCount = count - visible;
+let preview;
 const ssh = [
   "-T",
   "-o",
@@ -207,6 +212,17 @@ async function stop([id, l]) {
 }
 async function receive() {
   check(!aborted && targets.length === count, "incomplete start");
+  targets.sort((a, b) => a.device - b.device);
+  check(new Set(targets.map((t) => t.mount)).size === count, "duplicate mount");
+  if (visible)
+    preview = await showScreens(
+      page.context(),
+      origin,
+      targets.slice(0, visible),
+      count,
+      seconds,
+    );
+  check(!aborted, "cancelled");
   receiver = spawn("ssh", [...ssh, "~/testtankmedia/tank-receiver"], {
     windowsHide: true,
     timeout: (seconds + 45) * 1000,
@@ -218,20 +234,44 @@ async function receive() {
     JSON.stringify({
       url: origin.replace(/^https:/, "wss:") + "/janus-ws",
       seconds,
-      targets,
+      targets: targets.slice(visible),
     }) + "\n",
   );
   let ok = false,
-    baseline;
+    baseline,
+    previous,
+    displayOk = true;
   for await (const line of createInterface({ input: receiver.stdout })) {
     const msg = JSON.parse(line);
-    log(msg.event, { viewers: msg.viewers, ok: msg.ok, renewals });
+    const chrome = preview
+      ? await preview.evaluate(
+          ({ event, renewals }) => window.tankSample(event, renewals),
+          { event: msg.event, renewals },
+        )
+      : [];
+    log(msg.event, { viewers: msg.viewers, chrome, ok: msg.ok, renewals });
+    if (visible) {
+      check(
+        chrome.every((s) => s?.framesDecoded > 0),
+        "no decoded video",
+      );
+      if (previous)
+        for (const [i, s] of chrome.entries()) {
+          const delta = s.timestamp - previous[i].timestamp;
+          if (
+            delta > 5000 &&
+            s.framesDecoded - previous[i].framesDecoded < delta * 0.013
+          )
+            displayOk = false;
+        }
+      previous = chrome;
+    }
     if (msg.event === "ready") baseline = msg.viewers;
     if (
       msg.event === "finish" &&
       msg.ok &&
-      baseline?.length === count &&
-      msg.viewers.length === count
+      baseline?.length === remoteCount &&
+      msg.viewers.length === remoteCount
     ) {
       const rates = msg.viewers.map((v, i) => {
         const b = baseline[i];
@@ -248,10 +288,10 @@ async function receive() {
       });
       const sum = (k) => rates.reduce((s, x) => s + x[k], 0);
       log("summary", {
-        count,
+        count: remoteCount,
         seconds,
         minFps: Math.min(...rates.map((x) => x.fps)),
-        meanFps: sum("fps") / count,
+        meanFps: sum("fps") / remoteCount,
         packets: sum("packets"),
         gaps: sum("gaps"),
         mbps: (sum("bytes") * 8) / 1e6 / seconds,
@@ -259,7 +299,8 @@ async function receive() {
       ok = true;
     }
   }
-  check(!(await closed)[0] && ok && !aborted, "receiver");
+  check((await closed)[0] === 0 && ok && !aborted, "receiver");
+  check(displayOk, "Chrome decode below 13 fps");
 }
 async function main() {
   check(
@@ -268,9 +309,13 @@ async function main() {
       count <= 15 &&
       Number.isInteger(seconds) &&
       seconds >= 10 &&
-      seconds <= 300 &&
-      ["low", "default"].includes(profile),
-    "usage: node screens.mjs count seconds [low|default]",
+      seconds <= 1800 &&
+      Number.isInteger(visible) &&
+      visible >= 0 &&
+      visible <= 3 &&
+      visible < count &&
+      ["low", "default", "motion", "paced"].includes(workload),
+    "usage: node screens.mjs count seconds [low|default|motion|paced] [visible]",
   );
   origin = new URL(env.TANK_LOGIN_URL).origin;
   check(
@@ -308,6 +353,9 @@ async function main() {
     "screen",
     "--count",
     String(count),
+    ...(workload === profile
+      ? []
+      : ["--motion", workload === "motion" ? "burst" : "paced"]),
   );
   check(group.created && /^[a-f0-9]{32}$/.test(group.run_id), "not owner");
   run = group.run_id;
@@ -317,13 +365,14 @@ async function main() {
       ids.length === count && ids.every((x, i) => x === 1000014 + i),
       "unexpected inventory",
     );
-    log("online", { count, profile, seconds });
+    log("online", { count, profile, workload, visible, seconds });
     await delay(1200);
     await pool(ids, start);
     await receive();
   } finally {
     receiver?.stdin.end();
     try {
+      await Promise.allSettled([preview?.evaluate(() => window.tankStop())]);
       await pool(leases, stop);
     } finally {
       const end = await tank("stop", "--run-id", run);

@@ -27,3 +27,15 @@ func TestTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestStalledWindow(t *testing.T) {
+	start := []metrics{{Frames: 1000, Keyframes: 30}}
+	for _, bad := range []metrics{{Frames: 1400, Keyframes: 30}, {Frames: 1100, Keyframes: 31}, {Frames: 1400, Keyframes: 32, AgeMs: 2000}} {
+		if healthy(start, []metrics{bad}, 30) {
+			t.Fatal("stalled stream accepted")
+		}
+	}
+	if !healthy(start, []metrics{{Frames: 1450, Keyframes: 60}}, 30) {
+		t.Fatal("good window")
+	}
+}

@@ -50,6 +50,7 @@ class Agent:
         arm: bool,
         mode: str = "camera",
         camera_profile: str = "default",
+        motion: str | None = None,
     ):
         self.index = index
         self.host = host
@@ -69,6 +70,10 @@ class Agent:
             for profile in DISPLAY_PROFILES:
                 prefix = "screen-low" if profile == "low" else "screen"
                 self.paths[profile] = ROOT / f"{prefix}{1 + (index - 1) % 3}.h264"
+        self.motion = motion
+        if motion:
+            require(mode == "screen")
+            self.paths["default"] = ROOT / "screen-motion.h264"
         self.frames = {}
         self.ctx = tls(ROOT / "identity" / sn)
         self.camera = Camera(index, sn, camera_profile)
@@ -233,7 +238,10 @@ class Agent:
             if clip not in self.frames:
                 for key in DISPLAY_PROFILES:
                     self.frames.pop(key, None)
-                self.frames[clip] = read_clip(self.paths[clip])
+                self.frames[clip] = read_clip(
+                    self.paths[clip],
+                    phase=2 * (self.index - 1) if self.motion and clip == "default" else 0,
+                )
 
             def permitted():
                 return (
@@ -256,6 +264,7 @@ class Agent:
                     permitted,
                     report,
                     name == "screen",
+                    paced=self.motion == "paced",
                 )
             )
 
@@ -350,13 +359,20 @@ async def main():
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
     parser.add_argument("--camera-profile", choices=("default", "low"), default="default")
+    parser.add_argument("--motion", choices=("burst", "paced"))
     args = parser.parse_args()
     require(args.index <= 3 or args.mode == "screen")
     require(5 <= args.seconds <= 3600)
     sn = (ROOT / "inventory").read_text().splitlines()[args.index - 1]
     require(sn.isalnum() and sn.isascii())
     agent = Agent(
-        args.index, sn, os.environ["CAMERA_HOST"], args.arm, args.mode, args.camera_profile
+        args.index,
+        sn,
+        os.environ["CAMERA_HOST"],
+        args.arm,
+        args.mode,
+        args.camera_profile,
+        args.motion,
     )
     if args.offline:
         agent.log("loaded", frames={k: len(read_clip(v)) for k, v in agent.paths.items()})

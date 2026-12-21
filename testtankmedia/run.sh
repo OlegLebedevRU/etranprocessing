@@ -16,6 +16,7 @@ esac
 count=${5:-3}
 [[ $count =~ ^([1-9]|1[0-5])$ ]] || exit 64
 [[ $count -le 3 || ( $1 == armed && ${3:-} == screen ) ]] || exit 64
+if [[ ${6:-} == --motion ]]; then mode+=(--motion "${7:?missing packet mode}"); fi
 pids=()
 stop() {
   local result=$?
