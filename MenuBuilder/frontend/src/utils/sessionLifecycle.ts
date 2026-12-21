@@ -6,11 +6,18 @@
  * input validation.
  */
 
-// Camera publishers request a 60 s lease. Leave time for three 8 s attempts
-// and two 2 s retries. Desktop and input retain their existing cadence.
-export function renewalIntervalMs(keepaliveSec: number, cameraOnly: boolean): number {
-  if (!Number.isFinite(keepaliveSec) || keepaliveSec <= 0) return 5000;
-  return cameraOnly && keepaliveSec >= 15 ? 10000 : Math.min(keepaliveSec * 500, 5000);
+export function renewalSchedule(keepaliveSec: number, cameraOnly: boolean, deviceId: number) {
+  if (!Number.isFinite(keepaliveSec) || keepaliveSec <= 0) return { keepaliveIntervalMs: 5000 };
+  if (!cameraOnly || keepaliveSec < 15) return { keepaliveIntervalMs: Math.min(keepaliveSec * 500, 5000) };
+
+  // Spread the first renewal of 60 s camera leases across five 2 s slots.
+  // Only the initial delay uses wall time (4 to <14 s). Retries and subsequent
+  // ticks stay relative to completion and never catch up missed slots.
+  const interval = 10000;
+  const phase = (deviceId % 5) * 2000;
+  const untilSlot = (phase + interval - Date.now() % interval) % interval;
+  const firstRenewalMs = untilSlot < 4000 ? untilSlot + interval : untilSlot;
+  return { keepaliveIntervalMs: interval, firstRenewalMs };
 }
 
 export interface SessionConfig {
@@ -18,6 +25,7 @@ export interface SessionConfig {
   leaseId: string;
   streamInstanceId: string;
   keepaliveIntervalMs?: number;
+  firstRenewalMs?: number;
   publisherOwned?: boolean;
   qualityWriterKey?: string;
 }
@@ -87,7 +95,7 @@ export class SessionLifecycleCoordinator {
     this.consecutiveFailures = 0;
 
     if (config.publisherOwned !== false) {
-      this.scheduleNextKeepalive(epoch);
+      this.scheduleNextKeepalive(epoch, config.firstRenewalMs);
     }
     return epoch;
   }
@@ -191,13 +199,13 @@ export class SessionLifecycleCoordinator {
     }
   }
 
-  private scheduleNextKeepalive(epoch: number, retryMs?: number): void {
+  private scheduleNextKeepalive(epoch: number, overrideMs?: number): void {
     this.clearKeepaliveTimer();
     if (epoch !== this.generation || this.isTearingDown || !this.currentSession) {
       return;
     }
 
-    const delayMs = retryMs ?? this.currentSession.keepaliveIntervalMs ?? this.defaultIntervalMs;
+    const delayMs = overrideMs ?? this.currentSession.keepaliveIntervalMs ?? this.defaultIntervalMs;
     this.keepaliveTimer = setTimeout(() => void this.executeKeepaliveTick(epoch), delayMs);
   }
 

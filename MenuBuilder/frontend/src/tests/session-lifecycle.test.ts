@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   SessionLifecycleCoordinator,
   isInputPermitted,
-  renewalIntervalMs,
+  renewalSchedule,
   type SessionCallbacks,
 } from "../utils/sessionLifecycle";
 
@@ -35,9 +35,10 @@ describe("SessionLifecycleCoordinator & Reproduction Tests", () => {
       onKeepaliveRequest: renew, onReleaseRequest: vi.fn(),
       onSessionTerminated: vi.fn(), onLeaseLost: vi.fn(),
     });
+    vi.setSystemTime(2000);
     const interval = camera ? 10000 : 5000;
     coordinator.startSession({ deviceId: 1, leaseId: "lease", streamInstanceId: "stream",
-      keepaliveIntervalMs: renewalIntervalMs(15, camera) });
+      ...renewalSchedule(15, camera, 1) });
     await vi.advanceTimersByTimeAsync(interval - 1);
     expect(renew).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2001);
@@ -49,10 +50,28 @@ describe("SessionLifecycleCoordinator & Reproduction Tests", () => {
     await coordinator.stopSession();
   });
 
+  it("separates camera starts without shifting desktop or scheduling catch-up ticks", async () => {
+    vi.setSystemTime(0);
+    const calls: number[] = [];
+    const clients = [3, 4, 5].map(deviceId => {
+      const client = new SessionLifecycleCoordinator({
+        onKeepaliveRequest: async () => { calls.push(Date.now()); },
+        onReleaseRequest: vi.fn(), onSessionTerminated: vi.fn(), onLeaseLost: vi.fn(),
+      });
+      client.startSession({ deviceId, leaseId: String(deviceId), streamInstanceId: "stream",
+        ...renewalSchedule(15, true, deviceId) });
+      return client;
+    });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(calls).toEqual([6000, 8000, 10000, 16000, 18000, 20000]);
+    await Promise.all(clients.map(client => client.stopSession()));
+    expect(renewalSchedule(15, false, 3)).toEqual({ keepaliveIntervalMs: 5000 });
+  });
+
   it("keeps short or unknown renewal hints conservative", () => {
     for (const camera of [true, false]) {
-      expect(renewalIntervalMs(6, camera)).toBe(3000);
-      expect(renewalIntervalMs(0, camera)).toBe(5000);
+      expect(renewalSchedule(6, camera, 1)).toEqual({ keepaliveIntervalMs: 3000 });
+      expect(renewalSchedule(0, camera, 1)).toEqual({ keepaliveIntervalMs: 5000 });
     }
   });
 

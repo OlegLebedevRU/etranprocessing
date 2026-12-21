@@ -36,7 +36,7 @@ import {
   stopDeviceStream,
   StreamPresenceInfo,
 } from "../api/video";
-import { renewalIntervalMs, SessionLifecycleCoordinator } from "../utils/sessionLifecycle";
+import { renewalSchedule, SessionLifecycleCoordinator } from "../utils/sessionLifecycle";
 import { JanusStreamingClient } from "../api/janusClient";
 import { useSession } from "../session/SessionContext";
 import { useRemoteControl } from "../hooks/useRemoteControl";
@@ -856,7 +856,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         leaseId: leaseRes.lease_id,
         streamInstanceId: startRes.stream_instance_id,
         qualityWriterKey,
-        keepaliveIntervalMs: renewalIntervalMs(leaseRes.keepalive_sec, cameraOnly),
+        ...renewalSchedule(leaseRes.keepalive_sec, cameraOnly, selectedDevice.device_id),
       });
 
       // 4. Подключение WebRTC-клиента Janus
