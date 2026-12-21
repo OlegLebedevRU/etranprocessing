@@ -9,6 +9,14 @@ from agent import Agent, unique
 from media import MTU, PT, Packetizer, payloads
 
 
+def test_exclusive_screen_keeps_screen_clock():
+    from media import stream_profile
+
+    assert stream_profile(True, True) == (15, 1, 0)
+    assert stream_profile(True, False) == (15, 2, 1)
+    assert stream_profile(False, False) == (20, 1, 0)
+
+
 def test_reassembly():
     nal = b"\x65" + bytes(range(256)) * 20
     parts = list(payloads(nal))

@@ -2,7 +2,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { readFile } from "node:fs/promises";
 
 // Isolated preview tab, only after the runner verifies the Tank inventory and exclusive leases.
-export async function exerciseInput(tab, sessions) {
+export async function exerciseInput(tab, sessions, idle) {
   const source = await readFile(
     new URL(
       "../MenuBuilder/frontend/src/utils/portalSocket.ts",
@@ -16,7 +16,7 @@ export async function exerciseInput(tab, sessions) {
       "base64",
     );
   await tab.evaluate(
-    async ({ script, sessions }) => {
+    async ({ script, sessions, idle }) => {
       const clients = [],
         pending = new Map(),
         samples = [],
@@ -120,7 +120,7 @@ export async function exerciseInput(tab, sessions) {
         c.channel.send(JSON.stringify(msg));
       }
       window.tankInput = async (event) => {
-        if (event === "ready" && !timer && !failed) {
+        if (event === "ready" && !idle && !timer && !failed) {
           timer = setInterval(() => {
             if (
               performance.now() -
@@ -171,6 +171,6 @@ export async function exerciseInput(tab, sessions) {
         };
       };
     },
-    { script, sessions },
+    { script, sessions, idle },
   );
 }

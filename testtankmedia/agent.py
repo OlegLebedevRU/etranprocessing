@@ -269,7 +269,8 @@ class Agent:
                     self.frames[clip],
                     permitted,
                     report,
-                    name == "screen" and not self.desktop.control,
+                    desktop=name == "screen",
+                    exclusive=self.desktop.control,
                     paced=self.motion == "paced",
                 )
             )

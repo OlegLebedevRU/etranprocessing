@@ -104,6 +104,12 @@ class Packetizer:
         yield result
 
 
+def stream_profile(desktop: bool, exclusive: bool) -> tuple[int, int, int]:
+    if not desktop:
+        return FPS, 1, 0
+    return (SCREEN_FPS, 1, 0) if exclusive else (SCREEN_FPS, 2, 1)
+
+
 async def forward(
     host: str,
     ctx: ssl.SSLContext,
@@ -111,20 +117,19 @@ async def forward(
     frames: list[list[memoryview]],
     allowed: Callable[[], bool],
     report: Callable[..., None],
-    desktop: bool = False,
+    *,
+    desktop: bool,
+    exclusive: bool,
     paced: bool = False,
 ):
     async with asyncio.timeout(4):
         reader, writer = await asyncio.open_connection(host, 8443, ssl=ctx, server_hostname=host)
-    fps = SCREEN_FPS if desktop else FPS
+    fps, version, channel = stream_profile(desktop, exclusive)
     sender = Packetizer(fps)
     try:
         if not allowed():
             return
-        writer.write(
-            struct.pack("!4sBBH", b"L4RT", 2 if desktop else 1, int(desktop), len(sn))
-            + sn.encode("ascii")
-        )
+        writer.write(struct.pack("!4sBBH", b"L4RT", version, channel, len(sn)) + sn.encode("ascii"))
         start = time.monotonic()
         size = n = 0
         while allowed():

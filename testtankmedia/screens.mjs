@@ -15,10 +15,10 @@ const env = process.env,
   count = Number(process.argv[2]),
   seconds = Number(process.argv[3]),
   workload = process.argv[4] ?? "low",
-  control = workload === "control",
-  profile = ["motion", "paced", "control"].includes(workload)
-    ? "default"
-    : workload,
+  idle = workload === "idle",
+  control = workload === "control" || idle,
+  profile =
+    control || ["motion", "paced"].includes(workload) ? "default" : workload,
   visible = Number(process.argv[5] ?? 0),
   remoteCount = count - visible;
 let preview;
@@ -89,19 +89,28 @@ async function request(id, path, method = "GET", body) {
         redirect: "error",
         signal: AbortSignal.timeout(path === "stream/start" ? 45000 : 12000),
       });
+      const data =
+        res.status === 204 ? null : await res.json().catch(() => null);
+      const code = data?.detail?.code ?? data?.detail;
       return {
         status: res.status,
-        data:
-          res.ok && res.status !== 204
-            ? await res.json().catch(() => null)
-            : null,
+        data: res.ok ? data : null,
+        reason:
+          !res.ok && typeof code === "string" && /^[a-z_]{2,48}$/.test(code)
+            ? " " + code
+            : "",
       };
     },
     { origin, id, path, method, body },
   );
   check(
     result.status >= 200 && result.status < 300,
-    id + " " + path.split("/").slice(0, 2).join("/") + " HTTP " + result.status,
+    id +
+      " " +
+      path.split("/").slice(0, 2).join("/") +
+      " HTTP " +
+      result.status +
+      (result.reason || ""),
   );
   return result.data;
 }
@@ -250,29 +259,44 @@ async function receive() {
     await exerciseInput(
       preview,
       Array.from(leases, ([device, l]) => ({ device, lease: l.lease_id })),
+      idle,
     );
     for (const l of leases.values()) l.portal = true;
   }
-  receiver = spawn("ssh", [...ssh, "~/testtankmedia/tank-receiver"], {
-    windowsHide: true,
-    timeout: (seconds + 45) * 1000,
-  });
-  const closed = once(receiver, "close");
-  receiver.stderr.resume();
-  receiver.stdin.on("error", abort);
-  receiver.stdin.write(
-    JSON.stringify({
-      url: origin.replace(/^https:/, "wss:") + "/janus-ws",
-      seconds,
-      targets: targets.slice(visible),
-    }) + "\n",
-  );
+  async function* samples() {
+    if (!remoteCount) {
+      yield { event: "ready", viewers: [], ok: true };
+      for (let left = seconds; left > 0; left -= 15) {
+        await delay(Math.min(left, 15) * 1000);
+        check(!aborted, "cancelled");
+        yield { event: left <= 15 ? "finish" : "tick", viewers: [], ok: true };
+      }
+      return;
+    }
+    receiver = spawn("ssh", [...ssh, "~/testtankmedia/tank-receiver"], {
+      windowsHide: true,
+      timeout: (seconds + 45) * 1000,
+    });
+    const closed = once(receiver, "close");
+    receiver.stderr.resume();
+    receiver.stdin.on("error", abort);
+    receiver.stdin.write(
+      JSON.stringify({
+        url: origin.replace(/^https:/, "wss:") + "/janus-ws",
+        seconds,
+        targets: targets.slice(visible),
+      }) + "\n",
+    );
+    for await (const line of createInterface({ input: receiver.stdout })) {
+      yield JSON.parse(line);
+    }
+    check((await closed)[0] === 0, "receiver exit");
+  }
   let ok = false,
     baseline,
     previous,
     displayOk = true;
-  for await (const line of createInterface({ input: receiver.stdout })) {
-    const msg = JSON.parse(line);
+  for await (const msg of samples()) {
     const chrome = preview
       ? await preview.evaluate(
           ({ event, renewals }) => window.tankSample(event, renewals),
@@ -304,7 +328,10 @@ async function receive() {
       log("input", metrics);
       check(
         !metrics.failed &&
-          (msg.event !== "finish" || metrics.confirmed === count),
+          (msg.event !== "finish" ||
+            (idle
+              ? !metrics.acks && !metrics.moves
+              : metrics.confirmed === count)),
         "input failed",
       );
     }
@@ -332,8 +359,8 @@ async function receive() {
       log("summary", {
         count: remoteCount,
         seconds,
-        minFps: Math.min(...rates.map((x) => x.fps)),
-        meanFps: sum("fps") / remoteCount,
+        minFps: remoteCount ? Math.min(...rates.map((x) => x.fps)) : null,
+        meanFps: remoteCount ? sum("fps") / remoteCount : null,
         packets: sum("packets"),
         gaps: sum("gaps"),
         mbps: (sum("bytes") * 8) / 1e6 / seconds,
@@ -341,7 +368,7 @@ async function receive() {
       ok = true;
     }
   }
-  check((await closed)[0] === 0 && ok && !aborted, "receiver");
+  check(ok && !aborted, "receiver");
   check(displayOk, "Chrome decode below 13 fps");
 }
 async function main() {
@@ -355,10 +382,12 @@ async function main() {
       Number.isInteger(visible) &&
       visible >= 0 &&
       visible <= 3 &&
-      visible < count &&
-      ["low", "default", "motion", "paced", "control"].includes(workload) &&
+      visible <= count &&
+      ["low", "default", "motion", "paced", "control", "idle"].includes(
+        workload,
+      ) &&
       (!control || visible > 0),
-    "usage: node screens.mjs count seconds [low|default|motion|paced|control] [visible]",
+    "usage: node screens.mjs count seconds [low|default|motion|paced|control|idle] [visible]",
   );
   origin = new URL(env.TANK_LOGIN_URL).origin;
   check(
@@ -398,7 +427,10 @@ async function main() {
     String(count),
     ...(workload === profile
       ? []
-      : ["--motion", workload === "motion" ? "burst" : workload]),
+      : [
+          "--motion",
+          control ? "control" : workload === "motion" ? "burst" : workload,
+        ]),
   );
   check(group.created && /^[a-f0-9]{32}$/.test(group.run_id), "not owner");
   run = group.run_id;
@@ -460,6 +492,12 @@ async function main() {
 main()
   .then(() => process.exit(0))
   .catch((e) => {
-    log("failed", { reason: e instanceof Failure ? e.message : e.name });
+    const reason =
+      e instanceof Failure
+        ? e.message
+        : (e.message?.match(
+            /control hello timeout|control closed|renew unavailable|Session closed|Target closed/,
+          )?.[0] ?? e.name);
+    log("failed", { reason });
     process.exit(1);
   });

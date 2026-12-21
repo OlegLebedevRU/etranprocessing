@@ -91,9 +91,9 @@ class Service:
         if previous == (s.state, s.cleanup):
             self.dirty.discard(s.id)
 
-    async def attach(self, s: Session, new: bool = False):
+    async def attach(self, s: Session, new: bool = False, *, ip: str = ""):
         try:
-            ip = await self.janus.resolve()
+            ip = ip or await self.janus.resolve()
         except OSError as exc:
             raise Fault("janus_unavailable", 502) from exc
         spec = mount(s)
@@ -119,7 +119,7 @@ class Service:
             s.ip = ip
 
     async def cleanup(self, s: Session):
-        if not s.cleanup:
+        if not s.cleanup or not self.janus.ready:
             return
         try:
             await self.janus.remove(await self.janus.resolve(), mount(s))
@@ -318,40 +318,55 @@ class Service:
             async with asyncio.timeout(6):
                 await asyncio.gather(*(finish(s) for s in active))
 
-    async def reconcile(self):
-        async with self.reconciling:
-            for s in list(self.sessions.values()):
-                lock = self.locks.get(s.id)
-                if not lock or lock.locked() or self.sessions.get(s.id) is not s:
-                    continue
-                async with lock:
-                    try:
-                        if s.active and not s.remaining:
-                            await self.revoke(s, "expired")
-                        if s.cleanup:
-                            await self.finish_stop(s)
-                        elif s.active:
-                            await self.attach(s)
-                    except (Fault, OSError) as exc:
-                        self.counters["recovery_errors"] += 1
-                        if isinstance(exc, Fault) and exc.status in (409, 410, 503) and s.active:
-                            await self.revoke(s, "reconnect_required")
-                            self.dirty.add(s.id)
+    async def recover(self, s: Session):
+        lock = self.locks.get(s.id)
+        if not lock or lock.locked() or self.sessions.get(s.id) is not s:
+            return
+        async with lock:
+            try:
+                if s.active and not s.remaining:
+                    await self.revoke(s, "expired")
+                if s.cleanup:
+                    await self.finish_stop(s)
+                elif s.active:
+                    await self.attach(s, ip=self.janus.ip)
+            except (Fault, OSError) as exc:
+                self.counters["recovery_errors"] += 1
+                if isinstance(exc, Fault) and exc.status in (409, 410, 503) and s.active:
+                    await self.revoke(s, "reconnect_required")
 
-    async def maintenance(self):
-        while True:
+    async def reconcile(self):
+        if self.reconciling.locked():
+            return
+        async with self.reconciling:
+            for s in self.active:
+                if not s.remaining:
+                    await self.revoke(s, "expired")
             try:
                 free = self.free()
-                # After restart, reserve one spare pair to refresh evidence even
-                # when live sessions were recovered before the first probe.
                 self.probe_port = free[-1] if free and (not self.active or not self.janus.profiles) else 0
                 await self.janus.refresh(self.probe_port)
             except Fault, OSError:
                 self.janus.ready = False
+                self.counters["refresh_errors"] += 1
+                return
             finally:
                 self.probe_port = 0
-            await self.reconcile()
+
+            pending = [s for s in self.sessions.values() if s.active or s.cleanup]
+            for i in range(0, len(pending), 4):
+                if i:
+                    await asyncio.sleep(0.1)
+                if not self.janus.ready:
+                    break
+                async with asyncio.TaskGroup() as group:
+                    for s in pending[i : i + 4]:
+                        group.create_task(self.recover(s))
+
+    async def maintenance(self):
+        while True:
             await asyncio.sleep(30 if self.janus.ready else 3)
+            await self.reconcile()
 
     async def media_events(self):
         async for route, generation, epoch, state in self.engine.events():

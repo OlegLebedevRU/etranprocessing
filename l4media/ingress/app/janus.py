@@ -111,7 +111,7 @@ class Janus:
                     buf = bytearray()
                     async for chunk in result.aiter_bytes():
                         if len(buf) + len(chunk) > 1048576:
-                            raise Fault("janus_unavailable", 502)
+                            raise ValueError("oversized Janus response")
                         buf.extend(chunk)
                     raw = json.loads(buf)
             if isinstance(raw, dict) and raw.get("janus") != "error":
@@ -135,6 +135,7 @@ class Janus:
         except httpx.HTTPError, TimeoutError, ValueError:
             self.ready = False
             raise Fault("janus_unavailable", 502) from None
+        self.ready = False
         raise Fault("janus_unavailable", 502)
 
     async def ensure(self, ip: str, spec: Data, *, new: bool = False):

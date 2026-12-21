@@ -144,6 +144,66 @@ async def system(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_one_outage_probe_then_bounded_recovery(system, monkeypatch):
+    sv, fake = system
+    for i in range(15):
+        await sv.start({"session_id": str(i), "sn": f"terminal{i}", "pin": "test"}, 0)
+    fake.items.clear()
+    fake.calls.clear()
+    handle = fake.handle
+
+    async def offline(q):
+        fake.calls.append(q["request"])
+        raise httpx.ReadTimeout("unavailable")
+
+    monkeypatch.setattr(fake, "handle", offline)
+    first, second, *rest = sv.active
+    first.monotonic_deadline_ms = monotonic_ms() - 1
+    await sv.reconcile()
+    assert fake.calls == ["list"] and not sv.janus.ready
+    assert not first.active and first.cleanup and first.rtp_port not in sv.free()
+    await sv.stop(second, "closed")
+    assert fake.calls == ["list"] and not second.active
+
+    monkeypatch.setattr(fake, "handle", handle)
+    fake.delay = True
+    async with asyncio.TaskGroup() as group:
+        group.create_task(sv.reconcile())
+        await asyncio.wait_for(fake.entered.wait(), 1)
+        await sv.reconcile()
+        assert fake.calls.count("list") == 2
+        assert 1 <= fake.calls.count("create") <= 4
+        victim = rest[0]
+        await sv.revoke(victim, "closed")
+        fake.resume.set()
+    assert sv.janus.ready and len(sv.active) == 12
+    assert not first.cleanup and not second.cleanup
+    await sv.reconcile()
+    assert set(fake.items) == {s.mountpoint_id for s in sv.active}
+    assert not await sv.engine.stats(victim.route)
+
+
+@pytest.mark.asyncio
+async def test_recovery_stops_on_first_failed_batch(system, monkeypatch):
+    sv, fake = system
+    for i in range(15):
+        await sv.start({"session_id": str(i), "sn": f"terminal{i}", "pin": "test"}, 0)
+    fake.calls.clear()
+    handle = fake.handle
+
+    async def partial(q):
+        if q["request"] == "info":
+            fake.calls.append("info")
+            raise httpx.ReadTimeout("lost Janus after list")
+        return await handle(q)
+
+    monkeypatch.setattr(fake, "handle", partial)
+    await sv.reconcile()
+    assert 1 <= fake.calls.count("info") <= 4
+    assert not sv.janus.ready and len(sv.active) == 15
+
+
+@pytest.mark.asyncio
 async def test_contract_start_restore_stop(system):
     sv, fake = system
     app.state.service = sv
