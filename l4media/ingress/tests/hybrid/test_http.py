@@ -100,6 +100,27 @@ async def test_live_http_control(monkeypatch):
                         == b"rtp"
                     )
                     assert (await client.get("/stats/tcp")).json()["session"]["fresh_rtp"]
+                    epoch = (await client.get("/stats/tcp")).json()["session"]["connection_epoch"]
+                    debug = "/api/v1/media/debug"
+                    start = {"action": "start", "epoch": epoch}
+                    assert (
+                        await client.post(debug, json=start, headers={"X-Media-Service-Token": ""})
+                    ).status_code == 401
+                    assert (await client.post(debug, json=start | {"seconds": 0})).status_code == 400
+                    assert (await client.post(debug, json=start)).status_code == 200
+                    assert (await client.post(debug, json=start)).status_code == 409
+                    writer.write(b"\1\0\0\3bad")
+                    await writer.drain()
+                    assert (
+                        await asyncio.wait_for(asyncio.get_running_loop().sock_recv(receiver, 32), 1)
+                        == b"bad"
+                    )
+                    from app.debug import report
+
+                    raw = await client.post(debug, json=start | {"action": "read"})
+                    assert raw.headers["cache-control"] == "no-store"
+                    assert report(raw.content)["invalid_rtp_headers"] == 1
+                    assert (await client.post(debug, json=start | {"action": "stop"})).status_code == 200
                     assert (await client.get("/api/v1/media/sessions/local")).json()[
                         "media_state"
                     ] == "live"

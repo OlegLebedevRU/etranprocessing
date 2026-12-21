@@ -4,10 +4,10 @@ PYTHON ?= python3
 
 all: contract-check l4media_native.so
 
-l4media_native.so: src/engine.c src/python_module.c
-	$(CC) $(CFLAGS) -fPIC -shared -I"$(shell $(PYTHON) -c 'import sysconfig; print(sysconfig.get_path("include"))')" $^ -o $@
+l4media_native.so: src/engine.c src/python_module.c src/trace.h
+	$(CC) $(CFLAGS) -fPIC -shared -I"$(shell $(PYTHON) -c 'import sysconfig; print(sysconfig.get_path("include"))')" $(filter %.c,$^) -o $@
 
-test_feedback: tests/test_feedback.c src/engine.c
+test_feedback: tests/test_feedback.c src/engine.c src/trace.h
 	$(CC) $(CFLAGS) -o $@ $<
 
 hybrid-test test: all test_feedback

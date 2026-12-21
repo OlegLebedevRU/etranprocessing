@@ -4,12 +4,13 @@ import asyncio
 import json
 import os
 import secrets
+import sys
 import time
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .engine import Data, Engine
@@ -17,6 +18,13 @@ from .janus import Janus
 from .models import CAMERA, ROOT, UNIFIED, Fault, validate
 from .service import Service
 from .store import Store
+
+
+class TraceRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    epoch: int = Field(gt=0, lt=2**62)
+    action: str
+    seconds: int = Field(default=60, ge=1, le=300)
 
 
 class LegacyStart(BaseModel):
@@ -240,6 +248,18 @@ async def modern(sv: Service, req: Request, path: str, sel: int):
 
 
 async def legacy(sv: Service, req: Request, path: str):
+    if path == "debug" and req.method == "POST":
+        if not req.client or req.client.host != "127.0.0.1":
+            raise Fault("forbidden", 403)
+        trace = TraceRequest.model_validate(await body(req))
+        op = {"read": 4, "start": 5, "stop": 6}[trace.action]
+        reply = await sv.engine.exchange(op, "", deadline=trace.epoch, version=trace.seconds)
+        status = int.from_bytes(reply[:4], byteorder=sys.byteorder, signed=True)
+        if status < 0:
+            raise Fault("trace_busy" if status == -2 else "connection_missing", 409)
+        return Response(
+            reply[4:], media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
+        )
     if path == "metrics" and req.method == "GET":
         rows = await sv.engine.stats()
         return {

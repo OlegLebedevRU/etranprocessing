@@ -114,7 +114,7 @@ class Engine:
         rtcp: int = 0,
         ip: str = "0.0.0.0",
     ) -> bytes:
-        if len(sn.encode()) > 127 or "\0" in sn or (op and not sn):
+        if len(sn.encode()) > 127 or "\0" in sn or (op in (1, 2, 3) and not sn):
             raise ValueError("invalid SN")
         packet = COMMAND.pack(
             deadline, op, generation, version, camera, rtp, rtcp, socket.inet_aton(ip), sn.encode()

@@ -7,6 +7,7 @@ import struct
 import pytest
 import pytest_asyncio
 
+from app.debug import report
 from app.engine import Engine, monotonic_ms
 
 
@@ -34,6 +35,53 @@ async def wait_stats(e, sn):
             if rows:
                 return rows[0]
             await asyncio.sleep(0.005)
+
+
+@pytest.mark.asyncio
+async def test_trace_bounded_window_and_expiry(listener):
+    e = listener
+    sn = "trace"
+    with socket.socket(type=socket.SOCK_DGRAM) as receiver:
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(1)
+        p = receiver.getsockname()[1]
+        await e.change(1, sn, generation=1, rtp=p, ip="127.0.0.1", deadline=monotonic_ms() + 30000)
+        with socket.create_connection(("127.0.0.1", e.port), timeout=1) as tcp:
+            tcp.sendall(header(sn))
+            epoch = (await wait_stats(e, sn))["connection_epoch"]
+
+            async def trace(op=4, seconds=60):
+                reply = await e.exchange(op, "", deadline=epoch, version=seconds)
+                return struct.unpack_from("=i", reply)[0], reply[4:]
+
+            assert await trace() == (0, b"")
+            assert await trace(5, 301) == (-2, b"")
+            assert await trace(5) == (0, b"")
+            assert await trace(5) == (-2, b"")
+            assert report((await trace())[1])["window"]["frames"] == 0
+            for i in range(1027):
+                seq = (65530 + i + int(i == 1026)) & 65535
+                packet = struct.pack("!BBHII", 128, 225, seq, (i * 4500 - 30000) & 0xFFFFFFFF, 1)
+                tcp.sendall(struct.pack("!BBH", 1, 0, len(packet)) + packet)
+                assert receiver.recv(64) == packet
+            status, data = await trace()
+            assert status == 1
+            result = report(data, True)
+            assert result["total_markers"] == 1027
+            assert result["window"]["frames"] == 1024
+            assert result["window"]["rtp_step"]["p100"] == 4500
+            assert result["window"]["sequence_or_ssrc_changes"] == 1
+            assert all(row[1] >= row[0] for row in result["frames"])
+            assert await trace(6) == (0, b"")
+            assert await trace() == (0, b"")
+            assert await trace(5, 1) == (0, b"")
+            await asyncio.sleep(1.1)
+            assert await trace() == (0, b"")
+            assert await trace(5) == (0, b"")
+            await e.change(2, sn, generation=1)
+            assert await trace() == (-1, b"")
+            await e.change(1, sn, generation=2, rtp=p, ip="127.0.0.1", deadline=monotonic_ms() + 30000)
+            assert await trace() == (0, b"")
 
 
 @pytest.mark.asyncio

@@ -21,6 +21,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/epoll.h>
+#include "trace.h"
 
 #define INGRESS_PORT              9000
 #define MAX_EPOLL_EVENTS          64
@@ -88,6 +89,7 @@ typedef struct {
 
     /* Metrics & Time tracking */
     uint64_t send_errors;
+    Trace *trace;
     uint64_t rtp_packets;
     uint64_t rtcp_packets;
     uint64_t unrouted_packets;
@@ -109,6 +111,14 @@ static uint64_t g_next_epoch = 1;
 static int g_udp_sock = -1;
 static int g_epoll_fd = -1;
 static uint64_t g_next_rtcp_generation = 1;
+static void end_trace(IngressClient *c) {
+    if (!c->trace) return;
+    int off = 0;
+    setsockopt(c->fd, SOL_SOCKET, SO_TIMESTAMPNS, &off, sizeof off);
+    free(c->trace);
+    c->trace = NULL;
+}
+
 static int set_nonblocking(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) return -1;
@@ -285,6 +295,7 @@ static int update_client_targets_for_sn(const char* sn, int rtp_port, int rtcp_p
     for (int i = 0; i < g_client_count; i++) {
         IngressClient* c = g_clients[i];
         if (c && strcmp(c->sn, sn) == 0) {
+            end_trace(c);
             reset_feedback(c);
             c->last_rtp_time = c->last_rtcp_time = 0;
             c->last_rtp_monotonic_ms = 0;
@@ -454,6 +465,7 @@ static void remove_ingress_client(int epoll_fd, IngressClient* c) {
            c->rtp_packets, c->rtcp_packets, c->total_bytes);
 
     reset_feedback(c);
+    end_trace(c);
     epoll_ctl(epoll_fd, EPOLL_CTL_DEL, c->fd, NULL);
     close(c->fd);
 
@@ -483,7 +495,9 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
             return;
         }
 
-        ssize_t n = recv(c->fd, c->rx_buf + c->rx_len, sizeof(c->rx_buf) - c->rx_len, 0);
+        size_t space = sizeof(c->rx_buf) - c->rx_len;
+        uint8_t *dst = c->rx_buf + c->rx_len;
+        ssize_t n = c->trace ? trace_recv(c->trace, c->fd, dst, space) : recv(c->fd, dst, space, 0);
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 break; /* All data currently read */
@@ -631,6 +645,8 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
                             ? sendto(g_udp_sock, payload, payload_len, MSG_DONTWAIT,
                                      (struct sockaddr*)&c->rtp_target, sizeof(c->rtp_target))
                             : (ensure_rtcp_socket(c) ? send(c->rtcp_fd, payload, payload_len, MSG_DONTWAIT) : -1);
+                        if (rtp && c->trace)
+                            trace_rtp(c->trace, payload, payload_len, sent != (ssize_t)payload_len);
                         if (sent != (ssize_t)payload_len) ++c->send_errors;
                         else {
                             c->total_bytes += payload_len;
@@ -660,6 +676,7 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
                 }
                 c->rx_len -= off;
             }
+            if (c->trace && c->rx_len) c->trace->report.partial++;
         }
     }
 }
@@ -709,10 +726,48 @@ static int change(const Command *cmd) {
     }
     return updated;
 }
+/* For trace operations the first uint64 is the connection epoch, not a TTL.
+ * The existing request lock serializes reads with all owner mutations. */
+static bool trace_control(int fd, const Command *cmd) {
+    IngressClient *c = NULL;
+    int count = 0;
+    uint64_t now = now_ms();
+    for (int i=0; i<g_client_count; i++) {
+        IngressClient *it = g_clients[i];
+        if (it->trace && now >= it->trace->report.until_ms) end_trace(it);
+        if (it->trace) count++;
+        if (it->epoch == cmd->deadline && it->rtp_port && camera_connection_current(it)) c = it;
+    }
+    int32_t result = c ? 0 : -1;
+    if (c && cmd->op == 6) end_trace(c);
+    if (c && cmd->op == 5) {
+        if (!cmd->version || cmd->version > 300 || c->trace || count >= TRACE_LIMIT) result = -2;
+        else if (!(c->trace = calloc(1, sizeof(Trace)))) result = -2;
+        else {
+            c->trace->report.until_ms = now + (uint64_t)cmd->version * 1000;
+            c->trace->report.feedback_base = c->feedback_dropped;
+            int on = 1;
+            setsockopt(c->fd, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof on);
+        }
+    }
+    if (!result && c->trace && cmd->op == 4) {
+        TraceReport *r = &c->trace->report;
+        uint64_t drops = c->feedback_dropped - r->feedback_base;
+        size_t n = r->frames < TRACE_FRAMES ? r->frames : TRACE_FRAMES;
+        result = 1;
+        struct iovec vec[] = {{&result, sizeof result}, {r, sizeof(*r)-sizeof(r->ring)-sizeof drops},
+                              {&drops,sizeof drops}, {r->ring, n*sizeof(TraceFrame)}};
+        struct msghdr msg = {.msg_iov=vec, .msg_iovlen=4};
+        return sendmsg(fd,&msg,MSG_DONTWAIT|MSG_NOSIGNAL) >= 0;
+    }
+    return send(fd,&result,sizeof result,MSG_DONTWAIT|MSG_NOSIGNAL) >= 0;
+}
+
 static bool control(int fd) {
     Command cmd;
     if (recv(fd, &cmd, sizeof cmd, MSG_DONTWAIT) != sizeof cmd || cmd.sn[127]) return false;
     reap();
+    if (cmd.op >= 4 && cmd.op <= 6) return trace_control(fd, &cmd);
     int32_t result = 0;
     Snapshot rows[MAX_CLIENTS];
     if (cmd.op == 0) {
@@ -755,6 +810,7 @@ int media_run(int fd, int port) {
         uint64_t now = now_ms();
         for (int i=g_client_count-1; i>=0; --i) {
             IngressClient *c = g_clients[i];
+            if (c->trace && now >= c->trace->report.until_ms) end_trace(c);
             if (!camera_connection_current(c) || now-c->last_activity_monotonic_ms>CLIENT_IDLE_TIMEOUT_SEC*1000)
                 remove_ingress_client(epoll_fd,c);
         }
