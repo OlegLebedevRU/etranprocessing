@@ -6,6 +6,7 @@ from control import TRACK, integer, now_iso, presence, require, uid, valid_id
 from media import SCREEN_FPS
 
 DISPLAY_TRACK = dict(TRACK, fps=SCREEN_FPS)
+DISPLAY_PROFILES = {"low": dict(DISPLAY_TRACK, width=960, height=540), "default": DISPLAY_TRACK}
 DISPLAY = "disp:l4rt2-primary"
 
 
@@ -73,7 +74,9 @@ class Desktop:
                     status="ready",
                     reason_code=None,
                     probe_evidence="encoded_sequence",
-                    profiles=[dict(profile_id=p, track=DISPLAY_TRACK) for p in ("low", "default")],
+                    profiles=[
+                        dict(profile_id=p, track=track) for p, track in DISPLAY_PROFILES.items()
+                    ],
                 )
             ],
         )
@@ -132,7 +135,7 @@ class Desktop:
                         descriptor_revision=valid_id(d["descriptor_revision"]),
                         geometry_generation=1,
                         profile_id=d["profile_id"],
-                        tracks=[DISPLAY_TRACK],
+                        tracks=[DISPLAY_PROFILES[d["profile_id"]]],
                     )
                 )
                 response = dict(

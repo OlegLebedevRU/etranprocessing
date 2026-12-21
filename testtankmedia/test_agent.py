@@ -198,6 +198,9 @@ def test_desktop_contract(monkeypatch):
     ack = command("inventory_get", source_id=DISPLAY)
     assert ack and isinstance(ack["video_capabilities"], dict)
     cap = ack["video_capabilities"]
+    low, default = cap["video"][0]["profiles"]
+    assert low["track"] == dict(DISPLAY_TRACK, width=960, height=540)
+    assert default["track"] == DISPLAY_TRACK
     common = dict(
         lease_id=ctl.uid(), agent_instance_id=cap["agent_instance_id"], stream_instance_id=ctl.uid()
     )

@@ -3,6 +3,7 @@
 import subprocess
 from pathlib import Path
 
+from desktop import DISPLAY_PROFILES
 from media import FPS, SCREEN_FPS
 
 SEGMENTS = [
@@ -16,7 +17,9 @@ SEGMENTS = [
 ]
 
 
-def build(index: int, digits: str, screen: bool = False) -> None:
+def build(index: int, digits: str, profile: str | None = None) -> None:
+    screen = profile is not None
+    prefix = "screen" if screen else "cam"
     fps = SCREEN_FPS if screen else FPS
     filters = [f"hue=h={120 * (index - 1)}", "drawbox=40:40:160:256:black:t=fill"]
     if screen:
@@ -40,6 +43,10 @@ def build(index: int, digits: str, screen: bool = False) -> None:
     for s in digits:
         x, y, w, h = SEGMENTS[int(s)]
         filters.append(f"drawbox={72 + x}:{72 + y}:{w}:{h}:white:t=fill")
+    if profile == "low":
+        prefix = "screen-low"
+        track = DISPLAY_PROFILES[profile]
+        filters.append(f"scale={track['width']}:{track['height']}")
     subprocess.run(
         [
             "ffmpeg",
@@ -81,7 +88,7 @@ def build(index: int, digits: str, screen: bool = False) -> None:
             "scenecut=0:repeat-headers=1:aud=1",
             "-f",
             "h264",
-            str(Path(__file__).with_name(f"{'screen' if screen else 'cam'}{index}.h264")),
+            str(Path(__file__).with_name(f"{prefix}{index}.h264")),
         ],
         check=True,
     )
@@ -90,4 +97,5 @@ def build(index: int, digits: str, screen: bool = False) -> None:
 if __name__ == "__main__":
     for number, segments in enumerate(("12", "01643", "01623"), 1):
         build(number, segments)
-        build(number, segments, True)
+        for profile in DISPLAY_PROFILES:
+            build(number, segments, profile)

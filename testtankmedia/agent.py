@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import paho.mqtt.client as mqtt
 from control import Camera, gauge, now_iso, presence, require
-from desktop import Desktop
+from desktop import DISPLAY_PROFILES, Desktop
 from loopback import Loopback, broker
 from media import forward, read_clip
 from paho.mqtt.enums import CallbackAPIVersion
@@ -57,7 +57,9 @@ class Agent:
         if mode != "screen":
             self.frames["camera"] = read_clip(ROOT / f"cam{index}.h264")
         if mode != "camera":
-            self.frames["screen"] = read_clip(ROOT / f"screen{index}.h264")
+            for profile in DISPLAY_PROFILES:
+                prefix = "screen-low" if profile == "low" else "screen"
+                self.frames[profile] = read_clip(ROOT / f"{prefix}{index}.h264")
         self.ctx = tls(ROOT / "identity" / sn)
         self.camera = Camera(index, sn)
         self.streams: dict[str, asyncio.Task] = {}
@@ -216,6 +218,7 @@ class Agent:
             self.streams.pop(name)
         if source.active and not task:
             current = source.active
+            clip = current["descriptor"]["profile_id"] if name == "screen" else name
 
             def permitted():
                 return (
@@ -234,7 +237,7 @@ class Agent:
                     self.host,
                     self.ctx,
                     self.sn,
-                    self.frames[name],
+                    self.frames[clip],
                     permitted,
                     report,
                     name == "screen",
