@@ -22,6 +22,7 @@ from app.services.camera_contract import (
 )
 from app.services.iot_client import iot_client
 from app.services.media_orchestrator_client import media_orchestrator_client
+from app.services.service_http import service_client
 from app.services.video_contract import (
     load_video_status,
     media_identity,
@@ -182,99 +183,46 @@ async def _verify_device_access(
     return terminal
 
 
-async def _get_ingress_status(sn: str) -> dict[str, Any]:
+async def _get_ingress_status(sn: str, stream_id: str | None = None) -> dict[str, Any]:
     from urllib.parse import quote
 
     url = f"{settings.l4media_ingress_url.rstrip('/')}/stats/{quote(sn, safe='')}"
+    headers = {"X-Media-Stream-Instance": stream_id} if stream_id else {}
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(url)
+        async with service_client(timeout=5.0) as client:
+            resp = await client.get(url, headers=headers)
             if resp.status_code != 200:
-                logger.error(
-                    "l4media-ingress stats error: %d %s", resp.status_code, resp.text
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"Ошибка получения статистики ingress: {resp.text}",
-                )
+                raise HTTPException(502, detail="Ошибка получения статистики ingress")
             data = resp.json()
-    except httpx.RequestError as exc:
-        logger.error("Failed to connect to l4media-ingress stats at %s: %s", url, exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Недоступен сервис l4media-ingress: {exc}",
-        ) from exc
+    except (httpx.RequestError, ValueError) as exc:
+        raise HTTPException(502, detail="Недоступен сервис l4media-ingress") from exc
 
-    best = data.get("session")
-    if not isinstance(best, dict) or best.get("sn") != sn:
-        # Older deployments and test clients return the collection envelope.
-        sessions = data.get("sessions", [])
-        if isinstance(sessions, dict):
-            best = sessions.get(sn)
-        else:
-            best = (
-                next(
-                    (s for s in sessions if isinstance(s, dict) and s.get("sn") == sn),
-                    None,
-                )
-                if isinstance(sessions, list)
-                else None
-            )
-    if not isinstance(best, dict) or best.get("sn", sn) != sn:
-        return {
-            "streaming": False,
-            "rtp_packets": 0,
-            "bytes": 0,
-            "idle_sec": None,
-            "sn": sn,
-            "last_rtp_at": None,
-            "last_activity": None,
-            "transport_connected": False,
-            "fresh_rtp": False,
-            "media_state": "disconnected",
-        }
-
-    idle = best.get("idle_sec")
-    last_rtp = best.get("last_rtp_at")
-    last_act = best.get("last_activity")
-
-    now = time.time()
-    rtp_pkts = int(best.get("rtp_packets", 0))
-    bytes_count = int(best.get("bytes", 0))
-    state = str(best.get("state", "")).lower()
-
-    transport_connected = (state in ("streaming", "connected")) or (rtp_pkts > 0)
-
-    fresh_rtp: bool | None = None
-    media_state = "disconnected"
-
-    if transport_connected:
-        if isinstance(last_rtp, (int, float)) and last_rtp > 0:
-            rtp_age = max(0.0, now - float(last_rtp))
-            if idle is None:
-                idle = rtp_age
-            fresh_rtp = (rtp_age <= 10.0) and (rtp_pkts > 0)
-            media_state = "live" if fresh_rtp else "stale"
-        elif idle is not None and isinstance(idle, (int, float)):
-            fresh_rtp = (idle <= 10.0) and (rtp_pkts > 0)
-            media_state = "live" if fresh_rtp else "stale"
-        else:
-            fresh_rtp = None
-            media_state = "unknown"
-
-    is_streaming = bool(transport_connected and fresh_rtp is True)
-
+    row = data.get("session")
+    if not isinstance(row, dict) or row.get("sn") != sn:
+        row = {}
+    connected = row.get("transport_connected") is True
+    # Never substitute HTTP clock skew, RTCP or keepalives for successful RTP.
+    fresh = connected and row.get("fresh_rtp") is True
+    state = (
+        "disconnected"
+        if not connected
+        else "live"
+        if fresh
+        else "stale"
+        if row.get("media_state") == "stale"
+        else "unknown"
+    )
     return {
-        "streaming": is_streaming,
-        "rtp_packets": rtp_pkts,
-        "bytes": bytes_count,
-        "idle_sec": float(idle) if idle is not None else None,
+        "streaming": fresh,
+        "rtp_packets": row.get("rtp_packets", 0),
+        "bytes": row.get("bytes", 0),
+        "idle_sec": row.get("rtp_idle_sec", row.get("idle_sec")),
         "sn": sn,
-        "last_rtp_at": last_rtp,
-        "last_activity": last_act,
-        "transport_connected": transport_connected,
-        "fresh_rtp": fresh_rtp,
-        "media_state": media_state,
+        "last_rtp_at": row.get("last_rtp_at"),
+        "last_activity": row.get("last_activity"),
+        "transport_connected": connected,
+        "fresh_rtp": fresh if state != "unknown" else None,
+        "media_state": state,
     }
 
 

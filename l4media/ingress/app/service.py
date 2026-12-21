@@ -5,7 +5,7 @@ import time
 from collections import Counter
 from contextlib import suppress
 
-from .engine import Data, Engine
+from .engine import Data, Engine, monotonic_ms
 from .janus import Janus, mount
 from .models import Fault, Session, receipt, route_key
 from .store import Store
@@ -24,6 +24,7 @@ class Service:
         self.probe_port = 0
         self.inflight = 0
         self.dirty: set[str] = set()
+        self.wake = asyncio.Event()
         self.reconciling = asyncio.Lock()
 
     @property
@@ -66,6 +67,7 @@ class Service:
                 raise Fault("capacity_exhausted", 503)
             del self.sessions[retired.id], self.locks[retired.id]
         self.sessions[s.id] = s
+        self.wake.set()
         self.locks[s.id] = asyncio.Lock()
         self.generation = max(self.generation, s.route_generation)
 
@@ -84,8 +86,10 @@ class Service:
 
     async def save(self, s: Session):
         self.dirty.add(s.id)
+        previous = s.state, s.cleanup
         await self.store.save(s)
-        self.dirty.discard(s.id)
+        if previous == (s.state, s.cleanup):
+            self.dirty.discard(s.id)
 
     async def attach(self, s: Session, new: bool = False):
         try:
@@ -132,6 +136,7 @@ class Service:
         s.stop_reason = "ttl_expired" if reason == "expired" and s.format_version == 1 else reason
         s.stopped_at = int(time.time())
         self.dirty.add(s.id)
+        self.wake.set()
         await self.engine.change(2, s.route, generation=s.route_generation)
         self.counters["stopped"] += 1
 
@@ -144,6 +149,7 @@ class Service:
             await self.cleanup(s)
             if not s.cleanup and s.format_version > 1:
                 self.dirty.add(s.id)
+                self.wake.set()
         if s.id in self.dirty:
             await self.save(s)
 
@@ -272,15 +278,24 @@ class Service:
             await self.save(s)
             raise Fault("expired", 410)
         s.request = candidate.request
+        if deadline < s.monotonic_deadline_ms:
+            self.wake.set()
         s.monotonic_deadline_ms = deadline
         s.renewed_at = candidate.renewed_at
 
     async def health(self, s: Session) -> Data:
         rows = await self.engine.stats(s.route) if s.active else []
-        row = rows[0] if rows and rows[0]["rtp_port"] == s.rtp_port else {}
-        if row.get("last_rtp_at") and s.state == 1:
-            s.state = 2
-            self.dirty.add(s.id)
+        row = (
+            rows[0]
+            if (
+                rows
+                and s.active
+                and s.remaining
+                and rows[0]["rtp_port"] == s.rtp_port
+                and rows[0]["route_generation"] == s.route_generation
+            )
+            else {}
+        )
         response = s.response(row)
         if s.format_version == 1 and s.active:
             response["media_state"] = (
@@ -338,23 +353,45 @@ class Service:
             await self.reconcile()
             await asyncio.sleep(30 if self.janus.ready else 3)
 
+    async def media_events(self):
+        async for route, generation, epoch, state in self.engine.events():
+            s = self.owner(route)
+            if not s or generation != s.route_generation or not s.remaining:
+                continue
+            if epoch < s._transport[0] or s._transport == (epoch, state):
+                continue
+            s._transport = epoch, state
+            self.counters["media_" + state] += 1
+            # Session activation is durable. Transient transport changes are not.
+            if state == "live" and s.state == 1:
+                s.state = 2
+                self.dirty.add(s.id)
+                self.wake.set()
+
     async def watchdog(self):
         while True:
-            rows = {r["sn"]: r for r in await self.engine.stats()}
-            for s in list(self.sessions.values()):
-                if s.active and not s.remaining:
+            self.wake.clear()
+            for s in self.active:
+                if not s.remaining:
                     await self.revoke(s, "expired")
-                    if not self.locks[s.id].locked():
-                        async with self.locks[s.id]:
-                            with suppress(Fault):
-                                await self.finish_stop(s)
-                row = rows.get(s.route)
-                if s.state == 1 and row and row["rtp_port"] == s.rtp_port and row["last_rtp_at"]:
-                    s.state = 2
-                    self.dirty.add(s.id)
-                lock = self.locks.get(s.id)
-                if lock and s.id in self.dirty and not lock.locked():
+            for sid in tuple(self.dirty):
+                if sid not in self.dirty:
+                    continue
+                lock = self.locks[sid]
+                if not lock.locked():
                     async with lock:
+                        s = self.sessions[sid]
                         with suppress(Fault):
-                            await self.save(s)
-            await asyncio.sleep(0.5)
+                            if s.cleanup:
+                                await self.finish_stop(s)
+                            else:
+                                await self.save(s)
+            # New sessions and shorter leases wake us. A longer lease only
+            # needs a cheap recheck at its former deadline.
+            deadline = min((s.monotonic_deadline_ms for s in self.active), default=None)
+            delay = max(0, deadline - monotonic_ms()) / 1000 if deadline is not None else None
+            if self.dirty:
+                delay = min(delay, 0.5) if delay is not None else 0.5
+            with suppress(TimeoutError):
+                async with asyncio.timeout(delay):
+                    await self.wake.wait()

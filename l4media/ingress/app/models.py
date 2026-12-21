@@ -88,6 +88,7 @@ class Session(BaseModel):
     final: Data = Field(default_factory=dict)
     cleanup: bool = False
     ip: str = Field(default="", exclude=True)
+    _transport: tuple[int, str] = (0, "")
 
     @property
     def id(self) -> str:

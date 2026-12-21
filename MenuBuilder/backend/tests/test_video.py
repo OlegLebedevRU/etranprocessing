@@ -367,38 +367,30 @@ async def test_pin_stability_on_repeated_session_creation(
 async def test_ingress_status_telemetry():
     """_get_ingress_status correctly incorporates last_rtp_at / last_activity in status."""
     now = time.time()
-    mock_stats_resp = AsyncMock(
-        status_code=200,
-        json=lambda: {
-            "status": "ok",
-            "sessions": [
-                {
-                    "sn": "sn0001",
-                    "state": "streaming",
-                    "rtp_packets": 150,
-                    "bytes": 204800,
-                    "idle_sec": 1,
-                    "last_rtp_at": now - 0.5,
-                    "last_activity": now - 0.5,
-                }
-            ],
-        },
-    )
-
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_stats_resp)
-    mock_client.__aenter__.return_value = mock_client
-    mock_client.__aexit__.return_value = None
-
-    with patch("httpx.AsyncClient", return_value=mock_client):
-        stats = await _get_ingress_status("sn0001")
+    row = {
+        "sn": "sn0001",
+        "transport_connected": True,
+        "fresh_rtp": True,
+        "media_state": "receiving_fresh_media",
+        "rtp_packets": 150,
+        "bytes": 204800,
+        "rtp_idle_sec": 1,
+        "last_rtp_at": now - 60,
+        "last_activity": now - 0.5,
+    }
+    resp = AsyncMock(status_code=200, json=lambda: {"session": row})
+    with patch("httpx.AsyncClient.get", return_value=resp) as get:
+        stats = await _get_ingress_status("sn0001", "stream-a")
+        assert get.await_args.kwargs["headers"] == {
+            "X-Media-Stream-Instance": "stream-a"
+        }
 
     assert stats["streaming"] is True
     assert stats["rtp_packets"] == 150
     assert stats["bytes"] == 204800
     assert stats["idle_sec"] == 1.0
     assert stats["sn"] == "sn0001"
-    assert stats["last_rtp_at"] == now - 0.5
+    assert stats["last_rtp_at"] == now - 60
     assert stats["last_activity"] == now - 0.5
 
 

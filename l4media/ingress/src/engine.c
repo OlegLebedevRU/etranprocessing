@@ -53,6 +53,8 @@ typedef struct {
     struct in_addr ip;
     uint64_t deadline, minimum_camera_connection_epoch;
     uint32_t route_generation, contract_version, camera_source;
+    uint64_t changed_epoch;
+    uint32_t pending; /* Coalesce transitions while the Python reader is busy. */
 } RouteEntry;
 
 typedef struct {
@@ -81,6 +83,7 @@ typedef struct {
     size_t resume_at;               /* Cursor into rx_buf, no secondary packet queue */
     unsigned window_packets, window_bytes;
     uint64_t window_us, paused_us;
+    bool fresh;
     uint64_t pace_waits, pace_total_us, pace_max_us;
 
     /* Destination UDP targets */
@@ -340,6 +343,7 @@ static int update_client_targets_for_sn(const char* sn, int rtp_port, int rtcp_p
             reset_feedback(c);
             c->last_rtp_time = c->last_rtcp_time = 0;
             c->last_rtp_monotonic_ms = 0;
+            c->fresh = false;
             if (c->camera_route_generation || c->camera_route_revoked) {
                 c->camera_route_revoked = true;
                 c->rtp_port = 0;
@@ -381,6 +385,51 @@ static int drop(RouteEntry *r) {
     *r = g_routes.entries[--g_routes.count];
     return count;
 }
+enum { MEDIA_LIVE=1, MEDIA_STALE, MEDIA_DISCONNECTED };
+typedef struct {
+    uint64_t epoch;
+    uint32_t generation, state;
+    char sn[128];
+} MediaEvent;
+_Static_assert(sizeof(MediaEvent)==144, "media event ABI");
+
+static bool g_pending;
+static void transition(IngressClient *c, uint32_t state) {
+    RouteEntry *r = find_route(c->sn);
+    if (!r || !c->rtp_port || r->rtp_port != c->rtp_port) return;
+    r->changed_epoch = c->epoch;
+    r->pending = state;
+    g_pending = true;
+}
+
+/* Same monotonic cutoff for snapshots and events. RTCP and TCP activity do
+ * not refresh it. The regular epoll pass already visits each connection. */
+static uint64_t fresh_until(const IngressClient *c) {
+    return c->last_rtp_monotonic_ms ? c->last_rtp_monotonic_ms + RTP_STALE_DEADLINE_SEC * 1000 : 0;
+}
+static void check_freshness(IngressClient *c, uint64_t now) {
+    if (!c->rtp_port || !c->last_rtp_monotonic_ms) return;
+    bool live = now <= fresh_until(c);
+    if (live != c->fresh) {
+        c->fresh = live;
+        transition(c, live ? MEDIA_LIVE : MEDIA_STALE);
+    }
+}
+
+static bool flush_events(int fd) {
+    for (int i=0; i<g_routes.count; ++i) {
+        RouteEntry *r = &g_routes.entries[i];
+        if (!r->pending) continue;
+        MediaEvent ev = {.epoch=r->changed_epoch, .generation=r->route_generation, .state=r->pending};
+        safe_strcpy(ev.sn, r->sn, sizeof ev.sn);
+        if (send(fd, &ev, sizeof ev, MSG_DONTWAIT|MSG_NOSIGNAL) < 0)
+            return errno == EAGAIN || errno == EINTR; /* retry next pass */
+        r->pending = 0;
+    }
+    g_pending = false;
+    return true;
+}
+
 static void reap(void) {
     uint64_t now = now_ms();
     for (int i=g_routes.count-1; i>=0; --i) {
@@ -500,6 +549,7 @@ static IngressClient* add_ingress_client(int epoll_fd, int client_fd, const char
 static void remove_ingress_client(int epoll_fd, IngressClient* c) {
     if (!c) return;
 
+    if (c->rtp_port) transition(c, MEDIA_DISCONNECTED);
     time_t duration = time(NULL) - c->connect_time;
     printf("[INGRESS] Disconnected %s (SN: '%s', epoch #%" PRIu64 ", duration: %lds, RTP: %" PRIu64 " pkts, RTCP: %" PRIu64 " pkts, Total: %" PRIu64 " bytes)\n",
            c->peer_addr, c->sn[0] ? c->sn : "unknown", c->epoch, (long)duration,
@@ -763,9 +813,9 @@ typedef struct {
     char sn[128], peer[64];
     uint64_t epoch, rtp, rtcp, packets, reports, unrouted, keepalives, bytes,
              connected, activity, last_rtp, last_rtcp, errors, dropped, last_ms,
-             pace_waits, pace_total_us, pace_max_us, pace_pending;
+             pace_waits, pace_total_us, pace_max_us, pace_pending, generation, fresh_until;
 } Snapshot;
-_Static_assert(sizeof(Command)==168 && sizeof(Snapshot)==344, "engine ABI");
+_Static_assert(sizeof(Command)==168 && sizeof(Snapshot)==360, "engine ABI");
 
 static int change(const Command *cmd) {
     RouteEntry *r = find_route(cmd->sn);
@@ -844,6 +894,7 @@ static bool control(int fd) {
         for (int i=0; i<g_client_count; i++) {
             IngressClient *c = g_clients[i];
             if (cmd.sn[0] && strcmp(cmd.sn,c->sn)) continue;
+            RouteEntry *r = c->rtp_port ? find_route(c->sn) : NULL;
             Snapshot *s = &rows[result++];
             *s = (Snapshot){.epoch=c->epoch, .rtp=c->rtp_port, .rtcp=c->rtcp_port,
                 .packets=c->rtp_packets, .reports=c->rtcp_packets, .unrouted=c->unrouted_packets,
@@ -851,7 +902,8 @@ static bool control(int fd) {
                 .activity=c->last_activity, .last_rtp=c->last_rtp_time, .last_rtcp=c->last_rtcp_time,
                 .errors=c->send_errors, .dropped=c->feedback_dropped, .last_ms=c->last_rtp_monotonic_ms,
                 .pace_waits=c->pace_waits, .pace_total_us=c->pace_total_us, .pace_max_us=c->pace_max_us,
-                .pace_pending=c->paused_us ? c->rx_len-c->resume_at : 0};
+                .pace_pending=c->paused_us ? c->rx_len-c->resume_at : 0,
+                .generation=r ? r->route_generation : 0, .fresh_until=fresh_until(c)};
             safe_strcpy(s->sn,c->sn,sizeof s->sn);
             safe_strcpy(s->peer,c->peer_addr,sizeof s->peer);
         }
@@ -861,7 +913,7 @@ static bool control(int fd) {
     return sendmsg(fd,&msg,MSG_DONTWAIT|MSG_NOSIGNAL) >= 0;
 }
 
-int media_run(int fd, int port) {
+int media_run(int fd, int port, int notify_fd) {
     int ingress_listen_fd = create_tcp_listener(port);
     int epoll_fd = g_epoll_fd = epoll_create1(EPOLL_CLOEXEC);
     g_udp_sock = create_udp_socket();
@@ -932,15 +984,19 @@ int media_run(int fd, int port) {
             if (c->trace && now >= c->trace->report.until_ms) end_trace(c);
             if (!camera_connection_current(c) || now-c->last_activity_monotonic_ms>CLIENT_IDLE_TIMEOUT_SEC*1000)
                 remove_ingress_client(epoll_fd,c);
-            else if (c->paused_us) {
+            else {
+                check_freshness(c, now);
+                if (!c->paused_us) continue;
                 process_ingress_data(epoll_fd,c);
                 if (i < g_client_count && g_clients[i]->paused_us) timeout = 1;
             }
         }
+        if (g_pending && !flush_events(notify_fd)) goto end;
     }
 end:
     while (g_client_count) remove_ingress_client(epoll_fd,g_clients[0]);
     g_routes.count = 0;
+    g_pending = false;
     if (ingress_listen_fd>=0) close(ingress_listen_fd);
     if (epoll_fd>=0) close(epoll_fd);
     if (g_udp_sock>=0) close(g_udp_sock);

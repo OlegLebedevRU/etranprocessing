@@ -347,17 +347,17 @@ async def test_ingress_stale_rtp_not_reported_as_streaming():
     """Ingress with state=streaming but stale RTP packets (>10s) must report streaming=False and media_state=stale."""
     now = time.time()
     fake_ingress_data = {
-        "sessions": [
-            {
-                "sn": "sn0001",
-                "state": "streaming",
-                "rtp_packets": 3867,
-                "bytes": 4463000,
-                "last_activity": now - 1.0,  # RTCP activity was fresh
-                "last_rtp_at": now - 25.0,  # But RTP stopped 25s ago!
-                "idle_sec": 25.0,
-            }
-        ]
+        "session": {
+            "sn": "sn0001",
+            "transport_connected": True,
+            "fresh_rtp": False,
+            "media_state": "stale",
+            "rtp_packets": 3867,
+            "last_activity": now,
+            "last_rtp_at": now,
+            "idle_sec": 0,
+            "rtp_idle_sec": 25,
+        }
     }
 
     mock_resp = AsyncMock()
@@ -376,17 +376,13 @@ async def test_ingress_stale_rtp_not_reported_as_streaming():
 async def test_ingress_missing_rtp_timestamp_reported_as_unknown():
     """Ingress with missing last_rtp_at must NOT automatically report as live streaming."""
     fake_ingress_data = {
-        "sessions": [
-            {
-                "sn": "sn0001",
-                "state": "streaming",
-                "rtp_packets": 0,
-                "bytes": 0,
-                "last_activity": None,
-                "last_rtp_at": None,
-                "idle_sec": None,
-            }
-        ]
+        "session": {
+            "sn": "sn0001",
+            "transport_connected": True,
+            "rtp_packets": 7,
+            "idle_sec": 0,
+            "last_rtp_at": None,
+        }
     }
 
     mock_resp = AsyncMock()

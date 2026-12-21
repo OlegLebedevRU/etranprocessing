@@ -2,19 +2,19 @@
 #include <Python.h>
 #include <stdatomic.h>
 
-int media_run(int fd, int port);
+int media_run(int fd, int port, int events);
 static atomic_flag running = ATOMIC_FLAG_INIT;
 
 static PyObject *run(PyObject *self, PyObject *args) {
     (void)self;
-    int fd, port, rc;
-    if (!PyArg_ParseTuple(args, "ii", &fd, &port)) return NULL;
-    if (fd < 0 || port < 1 || port > 65535)
+    int fd, port, events, rc;
+    if (!PyArg_ParseTuple(args, "iii", &fd, &port, &events)) return NULL;
+    if (fd < 0 || events < 0 || port < 1 || port > 65535)
         return PyErr_Format(PyExc_ValueError, "invalid engine configuration");
     if (atomic_flag_test_and_set(&running))
         return PyErr_Format(PyExc_RuntimeError, "engine already running");
     Py_BEGIN_ALLOW_THREADS
-    rc = media_run(fd, port);
+    rc = media_run(fd, port, events);
     Py_END_ALLOW_THREADS
     atomic_flag_clear(&running);
     if (rc) return PyErr_Format(PyExc_RuntimeError, "media loop failed");

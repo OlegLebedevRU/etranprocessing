@@ -1507,18 +1507,18 @@ async def get_device_stream_state(
     )
     lease_info = status_data.get("lease") or {}
     stream_info = (status_data.get("agent") or {}).get("stream")
-    ingress_stats = (
-        None
-        if watch
-        else await _get_ingress_status(
-            terminal.sn
-            + (
-                ":desktop"
-                if getattr(active_session, "media_channel", None) == "desktop"
-                else ""
-            )
+    ingress_stats = None
+    if not watch:
+        media_channel = getattr(active_session, "media_channel", None) or channel
+        route = terminal.sn + (":desktop" if media_channel == "desktop" else "")
+        # Legacy publishers have no stream identity on their v1 route.
+        descriptor = (stream_info or {}).get("actual_descriptor") or (
+            stream_info or {}
+        ).get("descriptor")
+        expected = (
+            getattr(active_session, "provider_session_id", None) if descriptor else None
         )
-    )
+        ingress_stats = await _get_ingress_status(route, expected)
 
     # Stopped state of current epoch takes priority over stale running cache
     if (

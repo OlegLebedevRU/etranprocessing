@@ -46,6 +46,25 @@ static void feedback(int janus, struct sockaddr_in* sender, IngressClient* c, in
     assert(memcmp(out + 4, pli, 12) == 0);
 }
 
+static void test_blocked_events(IngressClient *c) {
+    int pair[2];
+    assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, pair) == 0);
+    MediaEvent ev = {0};
+    while (send(pair[0], &ev, sizeof ev, 0) > 0) {}
+    assert(errno == EAGAIN);
+    check_freshness(c, fresh_until(c));
+    assert(g_pending && flush_events(pair[0]) && g_pending);
+    check_freshness(c, fresh_until(c)+1);
+    assert(flush_events(pair[0]) && g_pending);
+    while (recv(pair[1], &ev, sizeof ev, 0) > 0) {}
+    assert(flush_events(pair[0]) && !g_pending);
+    assert(recv(pair[1], &ev, sizeof ev, 0) == sizeof ev);
+    assert(ev.state == MEDIA_STALE && ev.epoch == c->epoch && ev.generation == 1);
+    assert(!strcmp(ev.sn, c->sn));
+    assert(recv(pair[1], &ev, sizeof ev, 0) < 0 && errno == EAGAIN);
+    close(pair[0]); close(pair[1]);
+}
+
 static void test_pacing(void) {
     IngressClient budget = {0};
     assert(admit_rtp(&budget, RTP_WINDOW_BYTES, 1000));
@@ -71,6 +90,7 @@ static void test_pacing(void) {
     assert(send(peer[1], burst, sizeof(burst), 0) == sizeof(burst));
     process_ingress_data(g_epoll_fd, c);
     assert(c->paused_us && c->pace_waits == 1 && c->rtp_packets == RTP_WINDOW_PACKETS);
+    test_blocked_events(c);
     feedback(a, &sender, c, peer[1], 42);
     cmd.op = 2;
     assert(change(&cmd) == 1);

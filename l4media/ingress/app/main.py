@@ -55,7 +55,10 @@ async def lifespan(app: FastAPI):
         await engine.stats()
         await service.restore()
         async with asyncio.TaskGroup() as group:
-            workers = [group.create_task(service.watchdog()), group.create_task(service.maintenance())]
+            workers = [
+                group.create_task(task())
+                for task in (service.media_events, service.watchdog, service.maintenance)
+            ]
             try:
                 yield
             finally:
@@ -129,6 +132,9 @@ async def health(req: Request):
             "free_pairs": len(sv.free()),
             "pending_cleanup": sum(s.cleanup for s in sv.sessions.values()),
             "unsaved": len(sv.dirty),
+            "media_events": {
+                state: sv.counters["media_" + state] for state in ("live", "stale", "disconnected")
+            },
             "janus": sv.janus.ready,
         },
         200 if ok else 503,
@@ -146,6 +152,17 @@ async def stats(req: Request, sn: str = ""):
         return JSONResponse({}, 400)
     rows = await sv.engine.stats(sn)
     if sn:
+        expected = req.headers.get("X-Media-Stream-Instance")
+        if expected:
+            owner = sv.owner(sn)
+            if not (
+                owner
+                and owner.remaining
+                and rows
+                and rows[0]["route_generation"] == owner.route_generation
+                and owner.request.get("publisher", {}).get("stream_instance_id") == expected
+            ):
+                rows = []
         if rows:
             return {"status": "ok", "session": rows[0]}
         return {

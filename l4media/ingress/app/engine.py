@@ -5,12 +5,15 @@ import socket
 import struct
 import threading
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import l4media_native
 
 COMMAND = struct.Struct("=Q6I4s128s4x")
-ROW = struct.Struct("=128s64s19Q")
+ROW = struct.Struct("=128s64s21Q")
+EVENT = struct.Struct("=QII128s")
+TRANSITIONS = {1: "live", 2: "stale", 3: "disconnected"}
 type Data = dict[str, Any]
 
 
@@ -41,11 +44,14 @@ def unpack(row: tuple[Any, ...]) -> Data:
         pace_total_us,
         pace_max_us,
         pace_pending,
+        generation,
+        fresh_until,
     ) = row
     now = int(time.time())
     idle = max(0, now - activity)
-    age = (monotonic_ms() - last_ms) // 1000 if last_ms else None
-    fresh = bool(rtp and last_ms and age is not None and 0 <= age <= 10)
+    tick = monotonic_ms()
+    age = (tick - last_ms) // 1000 if last_ms else None
+    fresh = bool(rtp and last_ms and last_ms <= tick <= fresh_until)
     state = "streaming" if rtp else "connected" if sn[0] else "preamble"
     media = (
         "connected"
@@ -60,6 +66,7 @@ def unpack(row: tuple[Any, ...]) -> Data:
         "sn": sn.rstrip(b"\0").decode(errors="replace") or "pending",
         "peer": peer.rstrip(b"\0").decode(),
         "connection_epoch": epoch,
+        "route_generation": generation,
         "state": state,
         "rtp_port": rtp,
         "rtcp_port": rtcp,
@@ -95,11 +102,13 @@ class Engine:
         self.port = port
         self.socket, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.socket.setblocking(False)
+        self.notifications, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.notifications.setblocking(False)
         self.lock = asyncio.Lock()
 
         def run():
-            with peer:
-                l4media_native.run(peer.fileno(), port)
+            with peer, writer:
+                l4media_native.run(peer.fileno(), port, writer.fileno())
 
         self.thread = threading.Thread(target=run, name="l4media-epoll", daemon=True)
         self.thread.start()
@@ -107,8 +116,18 @@ class Engine:
     async def close(self):
         self.socket.close()
         await asyncio.to_thread(self.thread.join, 2)
+        self.notifications.close()
         if self.thread.is_alive():
             raise RuntimeError("engine failed to stop")
+
+    async def events(self) -> AsyncIterator[tuple[str, int, int, str]]:
+        loop = asyncio.get_running_loop()
+        while True:
+            data = await loop.sock_recv(self.notifications, EVENT.size)
+            if not data:
+                raise ConnectionError("media event channel closed")
+            epoch, generation, state, sn = EVENT.unpack(data)
+            yield sn.rstrip(b"\0").decode(errors="replace"), generation, epoch, TRANSITIONS[state]
 
     async def exchange(
         self,

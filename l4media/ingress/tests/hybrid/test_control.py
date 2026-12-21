@@ -479,3 +479,87 @@ async def test_unrelated_stream_during_control_pause(system):
         finally:
             sender.close()
             await sender.wait_closed()
+
+
+async def until(condition, seconds=2):
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_transport_edges_without_polling(system, monkeypatch):
+    sv, _ = system
+    q = fixture()
+    app.state.service = sv
+    await sv.start(q, 0)
+    s = sv.sessions[q["session_id"]]
+    reads, saves = [], []
+    original = sv.engine.stats
+
+    async def tracked(sn=""):
+        reads.append(sn)
+        return await original(sn)
+
+    async def persist(session):
+        saves.append(session.state)
+        if len(saves) == 1:
+            raise Fault("redis_unavailable", 503)
+
+    monkeypatch.setattr(sv.engine, "stats", tracked)
+    monkeypatch.setattr(sv.store, "save", persist)
+    async with asyncio.TaskGroup() as group:
+        listener = group.create_task(sv.media_events())
+        watchdog = group.create_task(sv.watchdog())
+        with socket.create_connection(("127.0.0.1", sv.engine.port), timeout=1) as tcp:
+            tcp.sendall(preamble(s.route) + frame(1, b"a") * 12)
+            await until(lambda: s.state == 2 and not sv.dirty)
+            assert saves == [2, 2]
+            assert sv.counters["media_live"] == 1
+            tcp.sendall(frame(3, b""))
+            await until(lambda: sv.counters["media_stale"] == 1, 12)
+            assert not reads
+            assert not (await sv.health(s))["transport"]["rtp_fresh"]
+            tcp.sendall(frame(1, b"b"))
+            await until(lambda: sv.counters["media_live"] == 2)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+            ) as client:
+                for instance, expected in [(s.identity["stream_instance_id"], True), ("previous", False)]:
+                    result = await client.get(
+                        "/stats/" + s.route, headers={"X-Media-Stream-Instance": instance}
+                    )
+                    assert ("session" in result.json()) == expected
+        await until(lambda: sv.counters["media_disconnected"] == 1)
+        assert s.state == 2 and saves == [2, 2]
+        assert reads == [s.route] * 3
+        listener.cancel()
+        watchdog.cancel()
+
+
+@pytest.mark.asyncio
+async def test_event_generation_and_deadline(system, monkeypatch):
+    sv, _ = system
+    q = fixture()
+    await sv.start(q, 0)
+    s = sv.sessions[q["session_id"]]
+
+    async def events():
+        yield s.route, s.route_generation - 1, 8, "live"
+        yield s.route, s.route_generation, 10, "disconnected"
+        yield s.route, s.route_generation, 9, "live"
+        yield s.route, s.route_generation, 10, "disconnected"
+
+    monkeypatch.setattr(sv.engine, "events", events)
+    await sv.media_events()
+    assert s.state == 1 and sv.counters["media_disconnected"] == 1
+    s.monotonic_deadline_ms = monotonic_ms() + 150
+    async with asyncio.TaskGroup() as group:
+        task = group.create_task(sv.watchdog())
+        await asyncio.sleep(0.03)
+        s.monotonic_deadline_ms += 300
+        await asyncio.sleep(0.2)
+        assert s.active
+        await until(lambda: not s.active and not s.cleanup and not sv.dirty)
+        assert s.stop_reason == "expired"
+        task.cancel()
