@@ -20,6 +20,8 @@ export async function exerciseInput(tab, sessions, idle) {
       const clients = [],
         pending = new Map(),
         samples = [],
+        dispatch = [],
+        outside = [],
         confirmed = new Set(),
         groups = new Map();
       let timer,
@@ -96,7 +98,13 @@ export async function exerciseInput(tab, sessions, idle) {
                   return fail(msg.code || "invalid ACK");
                 pending.delete(msg.client_ref);
                 confirmed.add(device);
-                samples.push(performance.now() - entry.start);
+                const elapsed = performance.now() - entry.start;
+                samples.push(elapsed);
+                // Compare durations for the same ACK. Clock origins differ.
+                if (Number.isSafeInteger(msg.latency_ms) && msg.latency_ms >= 0) {
+                  dispatch.push(msg.latency_ms);
+                  outside.push(elapsed - msg.latency_ms);
+                }
                 paint();
               };
             }),
@@ -156,18 +164,22 @@ export async function exerciseInput(tab, sessions, idle) {
             await new Promise((r) => setTimeout(r, 25));
           if (pending.size) fail("outstanding ACK");
         }
-        const sorted = samples.slice().sort((a, b) => a - b);
-        const pct = (q) =>
-          Math.round(sorted[Math.ceil(sorted.length * q) - 1] || 0);
+        const percentiles = (values) => {
+          if (!values.length) return null;
+          const sorted = values.slice().sort((a, b) => a - b);
+          const pct = (q) => Math.round(sorted[Math.ceil(sorted.length * q) - 1]);
+          return { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99) };
+        };
         return {
           confirmed: confirmed.size,
           acks: samples.length,
           failed,
           moves,
           pending: pending.size,
-          p50: pct(0.5),
-          p95: pct(0.95),
-          p99: pct(0.99),
+          ...(percentiles(samples) ?? { p50: 0, p95: 0, p99: 0 }),
+          paired: dispatch.length,
+          dispatchMs: percentiles(dispatch),
+          outsideMs: percentiles(outside),
         };
       };
     },
