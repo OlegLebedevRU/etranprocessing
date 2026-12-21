@@ -235,5 +235,10 @@ def test_desktop_contract(monkeypatch):
     assert receipt["lease_id"] == common["lease_id"] and receipt["code"] == "media_channels_v1"
     desk.expire(60501)
     assert desk.active
-    command("stream_stop", **common)
+    stopped = command("stream_stop", **common)
+    assert stopped is not None
+    assert (
+        stopped["result"] == "stopped"
+        and stopped["stream_instance_id"] == common["stream_instance_id"]
+    )
     assert not desk.active

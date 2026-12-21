@@ -30,7 +30,6 @@ async def lifecycle(admission, monkeypatch):
     service, args, *_ = admission
     ready = await ready_ticket(admission)
     started = await service.native.start(**args, admission_ticket=ready["ticket"])
-    started["media"]["pin"] = "fixture-pin"
     state = {
         k: copy.deepcopy(v)
         for k, v in started.items()
@@ -103,6 +102,15 @@ async def lifecycle(admission, monkeypatch):
             if any(request.headers.get(k) != v for k, v in protocol.headers.items()):
                 return httpx.Response(
                     422, json={"detail": "camera3_incomplete_revision_bundle"}
+                )
+            if path.endswith("/video-stop") and hasattr(protocol, "proof"):
+                proof = protocol.proof
+                return httpx.Response(
+                    200,
+                    headers={"X-L4-Stopped-Stream": proof} if proof else {},
+                    json=dict(
+                        state, result="stopped", state="stopped", _stopped_stream=stream
+                    ),
                 )
             return httpx.Response(
                 200,
@@ -447,3 +455,25 @@ async def test_reserved_namespace_is_rejected_by_actual_route_before_provider_io
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", "operation_id"]
     provider.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["exact", "missing", "stale"])
+async def test_stop_tail_requires_provider_receipt_bound_to_stream(lifecycle, case):
+    stream = lifecycle.session.provider_session_id
+    lifecycle.protocol.proof = {
+        "exact": stream,
+        "missing": None,
+        "stale": str(uuid4()),
+    }[case]
+    await video_control.stop_device_stream(
+        4623,
+        video_control.StreamStopRequest(lease_id=lifecycle.args["lease_id"]),
+        lifecycle.user,
+        AsyncMock(),
+    )
+    closed = video_control._close_local_session.await_args.kwargs
+    assert closed["expected_provider_session_id"] == stream
+    assert closed["confirmed_end"] is (case == "exact")
+    lifecycle.repository.get_active_session_by_terminal_id.assert_awaited_once()
+    assert sum(r["path"].endswith("/sessions/stop") for r in lifecycle.seen) == 1

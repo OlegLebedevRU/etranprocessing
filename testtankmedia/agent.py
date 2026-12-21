@@ -175,11 +175,11 @@ class Agent:
             )
             return
         self.log("accepted", kind=m["type"], channel="camera")
+        self.sync_stream("camera", self.camera)
         if response:
             self.publish("ctl", response, corr=corr)
         if not self.local and m["type"] in ("stream_start", "stream_stop"):
             self.status()
-        self.sync_stream("camera", self.camera)
 
     def desktop_message(self, client, userdata, p):
         assert self.local
@@ -199,9 +199,9 @@ class Agent:
             self.log("rejected", channel="screen")
             return
         self.log("accepted", kind=m["type"], channel="screen")
+        self.sync_stream("screen", self.desktop)
         if response:
             self.local.send(client, self.local.outbound, json.dumps(response), corr)
-        self.sync_stream("screen", self.desktop)
 
     def sync_stream(self, name, source):
         task = self.streams.get(name)

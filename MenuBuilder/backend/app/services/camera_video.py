@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import time
 from typing import Any, Literal, NoReturn
 from uuid import UUID
@@ -178,10 +176,9 @@ class NativeCameraVideo:
         from app.config import settings
         from app.services.camera_admission import CameraAdmission, unseal
         from app.services.video_contract import (
-            media_identity,
+            MediaSession,
             validate_iot_state,
             validate_video,
-            verify_media_response,
         )
 
         if (
@@ -236,6 +233,21 @@ class NativeCameraVideo:
             previous["sn"] != terminal.sn or previous["lease_id"] != lease_id
         ):
             refuse("camera_lease_mismatch")
+        session = MediaSession(
+            self.iot,
+            self.media,
+            terminal.sn,
+            lease_id,
+            terminal.org_id,
+            user,
+            CAMERA_MEDIA_REVISION,
+        )
+        stream_id = attempt_ids["stream_instance_id"]
+        channel = (
+            {"media_channel": "camera"}
+            if authority.get("media_channel") == "camera"
+            else {}
+        )
         if previous and previous["state"] in ("starting", "running"):
             if (
                 previous["descriptor"] != descriptor
@@ -245,123 +257,29 @@ class NativeCameraVideo:
                 or previous["command_id"] != attempt_ids["operation_id"]
             ):
                 refuse("conflict")
-            identity = media_identity(
-                terminal.sn, lease_id, previous["stream_instance_id"], descriptor
-            )
             if previous["media_clock_id"] != authority["media_clock_id"]:
-                with contextlib.suppress(Exception):
-                    await self.iot.remote_video_v2(
-                        terminal.sn,
-                        "stop",
-                        lease_id=lease_id,
-                        payload={**identity, "reason": "media_clock_changed"},
-                        org_id=terminal.org_id,
-                        user=user,
-                        camera_contract=CAMERA_MEDIA_REVISION,
-                    )
-                with contextlib.suppress(Exception):
-                    await self.media.video_v2(
-                        "stop", {**identity, "reason": "media_clock_changed"}
-                    )
+                await session.compensate(
+                    session.identity(stream_id, descriptor),
+                    "media_clock_changed",
+                    previous,
+                )
                 refuse("camera_media_clock_changed")
-            media = validate_video(
-                "media_health", await self.media.video_v2("health", identity)
+            return dict(
+                previous,
+                media=await session.health(stream_id, descriptor),
+                result="already_running",
+                **channel,
             )
-            verify_media_response(media, identity, descriptor)
-            return {
-                **previous,
-                "media": media,
-                "result": "already_running",
-                **(
-                    {"media_channel": "camera"}
-                    if authority.get("media_channel") == "camera"
-                    else {}
-                ),
-            }
-        stream_id = attempt_ids["stream_instance_id"]
-        identity = media_identity(terminal.sn, lease_id, stream_id, descriptor)
-        request = validate_video(
-            "media_start",
-            {
-                "contract_version": 3,
-                "session_id": identity["session_id"],
-                "operation_id": attempt_ids["operation_id"],
-                "publisher": {"sn": terminal.sn, "stream_instance_id": stream_id},
-                "lease_id": lease_id,
-                "lease_expires_at": deadline,
-                "descriptor": descriptor,
-            },
+        state, media = await session.start(
+            stream_id,
+            attempt_ids["operation_id"],
+            descriptor,
+            deadline,
+            quality_writer_key,
+            clock_id=authority["media_clock_id"],
+            nonce=admission["nonce"],
+            preflight=lambda: unseal(admission_ticket, terminal, user, "ready"),
         )
-        attempted = False
-        try:
-            media = validate_video(
-                "media_response", await self.media.video_v2("start", request)
-            )
-            verify_media_response(media, identity, descriptor)
-            if media["operation_id"] != request["operation_id"] or media[
-                "state"
-            ] not in ("starting", "active"):
-                refuse("camera_media_prepare_unconfirmed")
-            unseal(admission_ticket, terminal, user, "ready")
-            attempted = True
-            state = validate_iot_state(
-                await self.iot.remote_video_v2(
-                    terminal.sn,
-                    "start",
-                    lease_id=lease_id,
-                    payload=request,
-                    camera_readiness=admission["nonce"],
-                    org_id=terminal.org_id,
-                    user=user,
-                    camera_contract=CAMERA_MEDIA_REVISION,
-                    **(
-                        {"quality_writer_key": quality_writer_key}
-                        if quality_writer_key
-                        else {}
-                    ),
-                )
-            )
-            if any(
-                state[k] != v
-                for k, v in {
-                    "sn": terminal.sn,
-                    "lease_id": lease_id,
-                    "stream_instance_id": stream_id,
-                    "operation_id": request["operation_id"],
-                    "command_id": request["operation_id"],
-                    "descriptor": descriptor,
-                    "media_clock_id": authority["media_clock_id"],
-                    "resolved_codec": descriptor["tracks"][0]["codec"],
-                    "state": "running",
-                    "confirmation": "command_ack",
-                }.items()
-            ):
-                refuse("camera_start_unconfirmed")
-            return {
-                **state,
-                "media": media,
-                "codec_reason": admission["codec_reason"],
-                **(
-                    {"media_channel": "camera"}
-                    if authority.get("media_channel") == "camera"
-                    else {}
-                ),
-            }
-        except Exception, asyncio.CancelledError:
-            # One exact identity scopes compensation; never create another attempt.
-            if attempted:
-                with contextlib.suppress(Exception):
-                    await self.iot.remote_video_v2(
-                        terminal.sn,
-                        "stop",
-                        lease_id=lease_id,
-                        payload={**identity, "reason": "partial_start_failed"},
-                        org_id=terminal.org_id,
-                        user=user,
-                        camera_contract=CAMERA_MEDIA_REVISION,
-                    )
-            with contextlib.suppress(Exception):
-                await self.media.video_v2(
-                    "stop", {**identity, "reason": "partial_start_failed"}
-                )
-            raise
+        return dict(
+            state, media=media, codec_reason=admission["codec_reason"], **channel
+        )

@@ -1,5 +1,6 @@
 """Native quality roundtrips and explicit media version selection, offline only."""
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -348,12 +349,42 @@ async def test_cold_start_budget_before_and_after_prepare_keeps_lease_deadline(
         for owner, action, value in trace
         if (owner, action) == ("iot", "start")
     )
-    assert initial[0]["expires_at_ms"] - initial[0]["issued_at_ms"] == min(
-        35000, lease_seconds * 1000
-    )
+    # Validate exactly the command that goes on the wire, after route preparation.
+    assert initial == [command]
+    assert command["issued_at_ms"] == clock[0] * 1000
     assert command["expires_at_ms"] - command["issued_at_ms"] == min(
         35000, (lease_seconds - 5) * 1000
     )
     assert command["expires_at_ms"] <= command["lease_expires_at_ms"] == deadline * 1000
     assert args["status"]["lease"] == unchanged_lease
     assert sum(action == "start" and owner == "iot" for owner, action, _ in trace) == 1
+
+
+@pytest.mark.anyio
+async def test_cancelled_start_always_releases_exact_route(context):
+    service, args, trace, _ = context
+    original = service.iot.remote_video_v2.side_effect
+
+    async def cancel(sn, action, **options):
+        if action == "start":
+            raise asyncio.CancelledError
+        if action == "stop":
+            trace.append(("iot", action, options))
+            raise HTTPException(503)
+        return await original(sn, action, **options)
+
+    service.iot.remote_video_v2.side_effect = cancel
+    with pytest.raises(asyncio.CancelledError):
+        await service.start(**args)
+    prepared = next(
+        body for owner, action, body in trace if (owner, action) == ("media", "start")
+    )
+    stops = [
+        (owner, body.get("payload", body))
+        for owner, action, body in trace
+        if action == "stop"
+    ]
+    assert [owner for owner, _ in stops] == ["iot", "media"]
+    for _, stop in stops:
+        assert stop["lease_id"] == prepared["lease_id"]
+        assert stop["stream_instance_id"] == prepared["publisher"]["stream_instance_id"]

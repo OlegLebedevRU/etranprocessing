@@ -226,7 +226,9 @@ async def test_legacy_route_before_start_and_cleanup(context, monkeypatch, failu
     monkeypatch.setattr(router, "create_video_session", prepare)
     monkeypatch.setattr(router.iot_client, "remote_input_stream_start", start)
     cleanup = AsyncMock()
-    monkeypatch.setattr(router, "_stop_active_media_session", cleanup)
+    monkeypatch.setattr(
+        router.media_orchestrator_client, "stop_session_for_sn", cleanup
+    )
     body = router.StreamStartRequest(
         lease_id=args["lease_id"],
         mode="desktop",
@@ -240,7 +242,12 @@ async def test_legacy_route_before_start_and_cleanup(context, monkeypatch, failu
         with pytest.raises(HTTPException) as error:
             await router.start_device_stream(773, body, user, AsyncMock())
         assert error.value.status_code == failure
-        cleanup.assert_awaited_once_with(args["sn"], args["lease_id"], None)
+        cleanup.assert_awaited_once_with(
+            sn=args["sn"],
+            lease_id=args["lease_id"],
+            stream_instance_id=None,
+            reason="stream_stopped",
+        )
     else:
         response = await router.start_device_stream(773, body, user, AsyncMock())
         result = json.loads(response.body)

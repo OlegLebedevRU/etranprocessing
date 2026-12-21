@@ -176,6 +176,7 @@ def context(monkeypatch):
         if action == "start":
             assert payload is not None
             response = fixture("media_response", BASE)
+            response["pin"] = "fixture-pin"
             response.update(
                 {
                     key: payload[key]

@@ -1,4 +1,4 @@
-"""Unified media 3.0.0 validation and pre-START negotiation.
+"""Media 3.0.0 negotiation and publisher lifecycle.
 
 This layer does not acquire leases or authorize users. Its caller must verify
 the device/tenant and the live publisher lease before preparing any media route.
@@ -6,11 +6,14 @@ the device/tenant and the live publisher lease before preparing any media route.
 
 from __future__ import annotations
 
-import contextlib
+import asyncio
 import copy
 import json
 import logging
 import time
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
@@ -26,6 +29,7 @@ from app.services.camera_contract import (
     extended_camera,
     media_contract_options,
 )
+from app.services.camera_media_clock import camera_media_deadline
 from app.services.camera_video import CameraVideoState
 from app.services.iot_client import IotPlatformClient
 from app.services.media_orchestrator_client import (
@@ -397,6 +401,350 @@ def select_hevc_profile(
     return None, unavailable_reason or "profile_unsupported"
 
 
+async def stop_legacy_route(
+    media: MediaOrchestratorClient, sn: str, lease_id: str, stream_id: str | None
+):
+    try:
+        await media.stop_session_for_sn(
+            sn=sn,
+            lease_id=lease_id,
+            stream_instance_id=stream_id,
+            reason="stream_stopped",
+        )
+    except Exception:
+        logger.exception("Could not stop media session for terminal %s", sn)
+
+
+@dataclass(frozen=True, slots=True)
+class MediaSession:
+    """One authorized lease. Only source selection, proof and clocks vary."""
+
+    iot: IotPlatformClient
+    media: MediaOrchestratorClient
+    sn: str
+    lease_id: str
+    org_id: int
+    user: dict[str, Any]
+    camera_contract: str | None = None
+
+    async def control(
+        self, action: str, payload: dict | None = None, **options: Any
+    ) -> dict:
+        if self.camera_contract:
+            options["camera_contract"] = self.camera_contract
+        if payload is not None:
+            options["payload"] = payload
+        return await self.iot.remote_video_v2(
+            self.sn,
+            action,
+            lease_id=self.lease_id,
+            org_id=self.org_id,
+            user=self.user,
+            **options,
+        )
+
+    def identity(self, stream_id: str, descriptor: dict) -> dict:
+        return media_identity(self.sn, self.lease_id, stream_id, descriptor)
+
+    async def health(self, stream_id: str, descriptor: dict) -> dict:
+        identity = self.identity(stream_id, descriptor)
+        media = validate_video(
+            "media_health", await self.media.video_v2("health", identity)
+        )
+        verify_media_response(media, identity, descriptor)
+        if media["state"] not in ("starting", "active"):
+            raise HTTPException(409, detail={"code": "producer_stopped"})
+        return media
+
+    async def compensate(
+        self, identity: dict, reason: str, producer: dict | None
+    ) -> None:
+        """Independent cleanup. An unavailable producer cannot strand the route."""
+        stop = dict(identity, reason=reason)
+        if producer is not None:
+            try:
+                payload = (
+                    stop
+                    if self.camera_contract
+                    else make_stop_command(
+                        self.sn, self.lease_id, {"agent": {"stream": producer}}
+                    )
+                )
+                if payload:
+                    await self.control("stop", payload)
+            except Exception:
+                logger.warning(
+                    "Producer compensation failed for %s", self.sn, exc_info=True
+                )
+        try:
+            await self.media.video_v2("stop", stop)
+        except Exception:
+            logger.warning("Ingress compensation failed for %s", self.sn, exc_info=True)
+
+    async def start(
+        self,
+        stream_id: str,
+        operation_id: str,
+        descriptor: dict,
+        deadline: int,
+        quality_writer_key: str | None,
+        *,
+        command: dict | None = None,
+        clock_id: str | None = None,
+        nonce: str | None = None,
+        preflight: Callable | None = None,
+    ) -> tuple[dict, dict]:
+        identity = self.identity(stream_id, descriptor)
+        request = validate_video(
+            "media_start",
+            {
+                "contract_version": 3,
+                "session_id": identity["session_id"],
+                "operation_id": operation_id,
+                "publisher": {"sn": self.sn, "stream_instance_id": stream_id},
+                "lease_id": self.lease_id,
+                "lease_expires_at": deadline,
+                "descriptor": descriptor,
+            },
+        )
+        expected = {
+            "sn": self.sn,
+            "lease_id": self.lease_id,
+            "stream_instance_id": stream_id,
+            "operation_id": operation_id,
+            "descriptor": descriptor,
+            "resolved_codec": descriptor["tracks"][0]["codec"],
+            "state": "running",
+        }
+        attempted = None
+        try:
+            media = validate_video(
+                "media_response", await self.media.video_v2("start", request)
+            )
+            verify_media_response(media, identity, descriptor)
+            if (
+                media["operation_id"] != operation_id
+                or not media.get("pin")
+                or media["state"] not in ("starting", "active")
+            ):
+                raise HTTPException(
+                    409,
+                    detail={
+                        "code": "camera_media_prepare_unconfirmed"
+                        if self.camera_contract
+                        else "descriptor_mismatch"
+                    },
+                )
+            options: dict[str, Any] = {}
+            if quality_writer_key is not None:
+                options["quality_writer_key"] = quality_writer_key
+            if self.camera_contract:
+                if not preflight or not nonce or not clock_id:
+                    raise HTTPException(
+                        409, detail={"code": "camera_start_context_missing"}
+                    )
+                preflight()
+                options["camera_readiness"] = nonce
+                expected.update(
+                    command_id=operation_id,
+                    confirmation="command_ack",
+                    media_clock_id=clock_id,
+                )
+                attempted = request
+            else:
+                assert command is not None
+                now = int(time.time() * 1000)
+                if deadline * 1000 <= now:
+                    raise HTTPException(410, detail={"code": "expired"})
+                budget = 35000 if descriptor["source_type"] == "desktop" else 10000
+                command.update(
+                    issued_at_ms=now, expires_at_ms=min(now + budget, deadline * 1000)
+                )
+                expected.update(
+                    command_id=command["command_id"],
+                    agent_instance_id=command["agent_instance_id"],
+                    actual_descriptor=descriptor,
+                    confirmation="agent_ready",
+                )
+                attempted = validate_video("start", command)
+            ready = validate_iot_state(
+                await self.control("start", attempted, **options)
+            )
+            if (
+                command
+                and ready["state"] == "failed"
+                and all(
+                    ready[k] == expected[k]
+                    for k in (
+                        "sn",
+                        "lease_id",
+                        "stream_instance_id",
+                        "agent_instance_id",
+                    )
+                )
+            ):
+                raise HTTPException(
+                    502, detail={"code": ready["reason"], "error": ready["error"]}
+                )
+            if any(ready.get(k) != v for k, v in expected.items()):
+                raise HTTPException(
+                    409,
+                    detail={
+                        "code": "camera_start_unconfirmed"
+                        if self.camera_contract
+                        else "descriptor_mismatch"
+                    },
+                )
+            return ready, media
+        except Exception, asyncio.CancelledError:
+            await self.compensate(identity, "partial_start_failed", attempted)
+            raise
+
+    async def renew(
+        self,
+        stream_id: str,
+        result: dict,
+        raw: dict | None,
+        authority: dict | None,
+        started: int,
+        include_video: bool,
+        channel: str | None,
+    ) -> None:
+        stream = {}
+        if raw is not None:
+            stream = confirmed_video_stream(
+                raw, self.sn, self.lease_id, self.camera_contract, stream_id
+            )
+            descriptor = stream["descriptor"]
+        elif include_video:
+            status = await load_video_status(
+                self.iot,
+                self.sn,
+                org_id=self.org_id,
+                user=self.user,
+                channel=channel,
+                camera_contract=self.camera_contract,
+                expected_stream_instance_id=stream_id,
+            )
+            stream = (status.get("agent") or {}).get("stream") or {}
+            descriptor = stream_descriptor(status)
+        else:
+            descriptor = None
+        if descriptor is None:
+            await self.media.renew_session(
+                sn=self.sn,
+                lease_id=self.lease_id,
+                stream_instance_id=stream_id or None,
+                lease_expires_at=media_lease_deadline(result.get("expires_at")),
+            )
+            return
+        if stream.get("stream_instance_id") != stream_id:
+            raise HTTPException(409, detail={"code": "stream_mismatch"})
+        identity = self.identity(stream_id, descriptor)
+        if descriptor["source_type"] == "camera":
+            if not self.camera_contract:
+                raise HTTPException(
+                    409, detail={"code": "camera_session_context_missing"}
+                )
+            try:
+                clock = stream.get("media_clock_id")
+                if not isinstance(clock, str):
+                    raise HTTPException(
+                        409, detail={"code": "camera_media_clock_unavailable"}
+                    )
+                if authority is None:
+                    started = time.monotonic_ns()
+                    authority = await self.control("lease")
+                expiry = camera_media_deadline(
+                    authority,
+                    sn=self.sn,
+                    lease_id=self.lease_id,
+                    user=self.user,
+                    roundtrip_ms=(time.monotonic_ns() - started + 999999) // 1000000,
+                    expected_clock_id=clock,
+                )
+            except HTTPException:
+                await self.compensate(identity, "media_clock_changed", stream)
+                raise
+        else:
+            expiry = media_lease_deadline(result.get("expires_at"))
+        await self.media.video_v2("renew", dict(identity, lease_expires_at=expiry))
+
+    async def _legacy_stop(self):
+        try:
+            return await self.iot.remote_input_stream_stop(
+                lease_id=self.lease_id, org_id=self.org_id, user=self.user
+            ), True
+        except HTTPException as exc:
+            err_detail = (
+                str(exc.detail).lower()
+                if isinstance(exc.detail, str)
+                else str(exc.detail.get("code", "")).lower()
+                if isinstance(exc.detail, dict)
+                else ""
+            )
+            # Idempotent stop check: only known stopped states are no-op
+            # Conflict on owner/session/tenant/epoch must NOT be swallowed!
+            is_known_stopped = any(
+                c in err_detail
+                for c in (
+                    "already_stopped",
+                    "no_active_stream",
+                    "not_running",
+                    "already",
+                    "no active",
+                )
+            ) and not any(
+                c in err_detail
+                for c in ("owner", "tenant", "epoch", "session", "instance", "mode")
+            )
+            if (exc.status_code == 409 and is_known_stopped) or (
+                exc.status_code == 504
+                and any(
+                    c in err_detail
+                    for c in ("unsupported", "terminal_timeout", "already", "no active")
+                )
+            ):
+                return {"result": "stopped"}, False
+            raise
+
+    @asynccontextmanager
+    async def stop(self, status: dict, stream_id: str | None):
+        """Close the metering interval at producer STOP, before ingress cleanup."""
+        command = make_stop_command(self.sn, self.lease_id, status)
+        if command is None:
+            result = await self._legacy_stop()
+            try:
+                yield result
+            finally:
+                await stop_legacy_route(self.media, self.sn, self.lease_id, stream_id)
+            return
+        if stream_id and command["stream_instance_id"] != stream_id:
+            raise HTTPException(409, detail={"code": "stream_mismatch"})
+        stream = status["agent"]["stream"]
+        descriptor = stream.get("actual_descriptor") or stream["descriptor"]
+        identity = self.identity(command["stream_instance_id"], descriptor)
+        result = await self.control("stop", command)
+        confirmed = (
+            result.pop("_stopped_stream", None) == identity["stream_instance_id"]
+            and result.get("state") == "stopped"
+            and result.get("sn") == self.sn
+            and result.get("lease_id") == self.lease_id
+            and result.get("stream_instance_id") == identity["stream_instance_id"]
+            and result.get("descriptor") == descriptor
+        )
+        try:
+            yield result, confirmed
+        finally:
+            await self.media.video_v2(
+                "stop",
+                dict(identity, reason="publisher_stopped"),
+                **media_contract_options(
+                    descriptor, camera_contract=self.camera_contract
+                ),
+            )
+
+
 class VideoContractOrchestrator:
     def __init__(self, iot: IotPlatformClient, media: MediaOrchestratorClient) -> None:
         self.iot = iot
@@ -492,6 +840,7 @@ class VideoContractOrchestrator:
             if lease.get("sn") != sn or str(lease.get("lease_id")) != lease_id:
                 raise HTTPException(409, detail={"code": "lease_mismatch"})
             status = dict(status, lease=lease)
+        session = MediaSession(self.iot, self.media, sn, lease_id, org_id, user)
         deadline = verify_publisher_lease(status, lease_id, user)
         stream = (status.get("agent") or {}).get("stream") or {}
         if stream.get("state") in ("running", "starting", "restarting"):
@@ -506,19 +855,7 @@ class VideoContractOrchestrator:
                 ):
                     raise HTTPException(409, detail={"code": "conflict"})
                 stream_id = str(stream.get("stream_instance_id") or "")
-                identity = media_identity(sn, lease_id, stream_id, existing)
-                media = validate_video(
-                    "media_health",
-                    await self.media.video_v2(
-                        "health", identity, **media_contract_options(existing)
-                    ),
-                )
-                verify_media_response(media, identity, existing)
-                if (
-                    media["state"] not in ("starting", "active")
-                    or media["descriptor"] != existing
-                ):
-                    raise HTTPException(409, detail={"code": "producer_stopped"})
+                media = await session.health(stream_id, existing)
                 result = self._result(
                     stream_id, actual, existing, media, "already_running"
                 )
@@ -685,159 +1022,39 @@ class VideoContractOrchestrator:
                 "tracks": [available["track"]],
             },
         )
-        identity = media_identity(sn, lease_id, stream_id, descriptor)
-        request = validate_video(
-            "media_start",
-            {
-                "contract_version": 3,
-                "session_id": identity["session_id"],
-                "operation_id": operation_id,
-                "publisher": {"sn": sn, "stream_instance_id": stream_id},
-                "lease_id": lease_id,
-                "lease_expires_at": deadline,
-                "descriptor": descriptor,
+        command = {
+            "v": 2,
+            "type": "stream_start",
+            "command_id": str(uuid4()),
+            "sn": sn,
+            "lease_id": lease_id,
+            "stream_instance_id": stream_id,
+            "operation_id": operation_id,
+            "agent_instance_id": capability["agent_instance_id"],
+            "capability_revision": capability["capability_revision"],
+            "lease_expires_at_ms": deadline * 1000,
+            "codec_policy": policy,
+            "resolved_codec": resolved_codec,
+            "descriptor": descriptor,
+            "delivery": {
+                "host": "localhost",
+                "rtp_port": settings.video_proxy_rtp_port,
+                "rtcp_port": settings.video_proxy_rtcp_port,
             },
+            "recovery_policy": "stop_on_failure",
+        }
+        ready, media = await session.start(
+            stream_id,
+            operation_id,
+            descriptor,
+            deadline,
+            quality_writer_key,
+            command=command,
         )
-        now = int(time.time() * 1000)
-        start_budget_ms = 35000 if mode == "desktop" else 10000
-        command = validate_video(
-            "start",
-            {
-                "v": 2,
-                "type": "stream_start",
-                "command_id": str(uuid4()),
-                "sn": sn,
-                "lease_id": lease_id,
-                "stream_instance_id": stream_id,
-                "operation_id": operation_id,
-                "agent_instance_id": capability["agent_instance_id"],
-                "capability_revision": capability["capability_revision"],
-                "issued_at_ms": now,
-                "expires_at_ms": min(now + start_budget_ms, deadline * 1000),
-                "lease_expires_at_ms": deadline * 1000,
-                "codec_policy": policy,
-                "resolved_codec": resolved_codec,
-                "descriptor": descriptor,
-                "delivery": {
-                    "host": "localhost",
-                    "rtp_port": settings.video_proxy_rtp_port,
-                    "rtcp_port": settings.video_proxy_rtcp_port,
-                },
-                "recovery_policy": "stop_on_failure",
-            },
+        return dict(
+            self._result(stream_id, resolved_codec, descriptor, media, "started"),
+            agent_instance_id=ready["agent_instance_id"],
         )
-        producer_attempted = False
-        try:
-            media = validate_video(
-                "media_response",
-                await self.media.video_v2(
-                    "start", request, **media_contract_options(descriptor)
-                ),
-            )
-            verify_media_response(media, identity, descriptor)
-            if (
-                media["operation_id"] != operation_id
-                or media["session_id"] != identity["session_id"]
-                or media["stream_instance_id"] != stream_id
-                or media["descriptor"] != descriptor
-                or media["lease_id"] != lease_id
-                or media["publisher"]["sn"] != sn
-                or not media.get("pin")
-                or media["state"] not in ("starting", "active")
-            ):
-                raise HTTPException(409, detail={"code": "descriptor_mismatch"})
-            # Media preparation must not consume the producer START budget.
-            now = int(time.time() * 1000)
-            if deadline * 1000 <= now:
-                raise HTTPException(410, detail={"code": "expired"})
-            command["issued_at_ms"] = now
-            command["expires_at_ms"] = min(now + start_budget_ms, deadline * 1000)
-            producer_attempted = True
-            writer_options: dict[str, Any] = (
-                {"quality_writer_key": quality_writer_key}
-                if quality_writer_key is not None
-                else {}
-            )
-            ready = validate_iot_state(
-                await self.iot.remote_video_v2(
-                    sn,
-                    "start",
-                    payload=command,
-                    lease_id=lease_id,
-                    org_id=org_id,
-                    user=user,
-                    **writer_options,
-                )
-            )
-            if ready.get("state") == "failed":
-                if any(
-                    ready[key] != command[key]
-                    for key in (
-                        "sn",
-                        "lease_id",
-                        "stream_instance_id",
-                        "agent_instance_id",
-                    )
-                ):
-                    raise HTTPException(409, detail={"code": "descriptor_mismatch"})
-                raise HTTPException(
-                    502, detail={"code": ready["reason"], "error": ready["error"]}
-                )
-            if (
-                ready["state"] != "running"
-                or ready["confirmation"] != "agent_ready"
-                or ready["resolved_codec"] != resolved_codec
-                or ready["descriptor"] != descriptor
-                or any(
-                    ready[key] != command[key]
-                    for key in (
-                        "sn",
-                        "command_id",
-                        "operation_id",
-                        "lease_id",
-                        "stream_instance_id",
-                        "agent_instance_id",
-                    )
-                )
-                or ready["actual_descriptor"] != descriptor
-            ):
-                raise HTTPException(409, detail={"code": "descriptor_mismatch"})
-            return self._result(stream_id, resolved_codec, descriptor, media, "started")
-        except HTTPException, MediaOrchestratorError:
-            if producer_attempted:
-                stop = {
-                    key: command[key]
-                    for key in (
-                        "v",
-                        "sn",
-                        "lease_id",
-                        "stream_instance_id",
-                        "agent_instance_id",
-                    )
-                }
-                stop.update(
-                    type="stream_stop",
-                    command_id=str(uuid4()),
-                    issued_at_ms=int(time.time() * 1000),
-                    expires_at_ms=min(int(time.time() * 1000) + 5000, deadline * 1000),
-                    descriptor_revision=descriptor["descriptor_revision"],
-                )
-                with contextlib.suppress(HTTPException):
-                    await self.iot.remote_video_v2(
-                        sn,
-                        "stop",
-                        payload=stop,
-                        lease_id=lease_id,
-                        org_id=org_id,
-                        user=user,
-                    )
-            with contextlib.suppress(MediaOrchestratorError):
-                await self.media.video_v2(
-                    "stop",
-                    dict(identity, reason="partial_start_failed"),
-                    **media_contract_options(descriptor),
-                )
-            raise
 
     @staticmethod
     def _result(

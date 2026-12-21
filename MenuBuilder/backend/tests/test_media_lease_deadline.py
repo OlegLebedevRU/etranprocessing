@@ -72,7 +72,7 @@ async def test_actual_desktop_v3_renew_uses_live_provider_utc_after_clock_jumps(
             ),
             patch("app.routers.video_control.checkpoint_due", return_value=False),
             patch(
-                "app.routers.video_control.load_video_status",
+                "app.services.video_contract.load_video_status",
                 AsyncMock(return_value=status),
             ),
             patch(

@@ -144,7 +144,7 @@ async def test_camera_keepalive_uses_fixed_export_after_forward_backward_utc_jum
         ),
         patch("app.routers.video_control.checkpoint_due", return_value=False),
         patch(
-            "app.routers.video_control.load_video_status",
+            "app.services.video_contract.load_video_status",
             AsyncMock(return_value=status),
         ),
         patch(

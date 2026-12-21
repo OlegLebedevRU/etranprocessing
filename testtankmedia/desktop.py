@@ -160,22 +160,24 @@ class Desktop:
                     and self.active["stream_instance_id"] == stream
                     and self.active["descriptor"]["descriptor_revision"] == m["descriptor_revision"]
                 )
-                if kind == "stream_stop":
+                stopped = kind == "stream_stop"
+                if stopped:
                     self.stop()
                 else:
                     require(deadline >= self.deadline)
-                    if m.get("receipt") is True:
-                        response = dict(
-                            v=1,
-                            type="ack",
-                            sn=self.sn,
-                            lease_id=lease,
-                            stream_instance_id=stream,
-                            command_id=key,
-                            result="renewed",
-                            code="media_channels_v1",
-                            applied_deadline_ms=m["lease_expires_at_ms"],
-                        )
+                if stopped or m.get("receipt") is True:
+                    response = dict(
+                        v=1,
+                        type="ack",
+                        sn=self.sn,
+                        lease_id=lease,
+                        stream_instance_id=stream,
+                        command_id=key,
+                        result="stopped" if stopped else "renewed",
+                        code="media_channels_v1",
+                    )
+                    if not stopped:
+                        response["applied_deadline_ms"] = m["lease_expires_at_ms"]
             self.high_water = issued
             self.deadline = deadline
         if len(self.receipts) >= 32:

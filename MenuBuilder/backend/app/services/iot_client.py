@@ -681,7 +681,13 @@ class IotPlatformClient:
                 else:
                     raise ValueError("Unknown CTL v2 action")
                 response.raise_for_status()
-                return response.json()
+                result = response.json()
+                if action == "stop":
+                    # Never accept a body field as independent terminal evidence.
+                    result["_stopped_stream"] = response.headers.get(
+                        "X-L4-Stopped-Stream"
+                    )
+                return result
         except httpx.HTTPStatusError as exc:
             self._handle_app1_http_error(exc)
             raise
