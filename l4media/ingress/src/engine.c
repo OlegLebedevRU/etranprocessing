@@ -21,6 +21,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/epoll.h>
+#include <sys/ioctl.h>
 #include "trace.h"
 
 #define INGRESS_PORT              9000
@@ -32,6 +33,11 @@
 #define FEEDBACK_BATCH_LIMIT      32
 #define CLIENT_IDLE_TIMEOUT_SEC   120            /* Reap clients idle for >2 min */
 #define RTP_STALE_DEADLINE_SEC    10             /* Threshold for media freshness */
+/* Allow ordinary frames through. Bound both datagram overhead and payload
+ * during a microburst, independently for each Janus receive socket. */
+#define RTP_WINDOW_US             1000
+#define RTP_WINDOW_PACKETS        40
+#define RTP_WINDOW_BYTES          (48 * 1024)
 #define MAX_RTP_PAYLOAD_SIZE      65507          /* Max UDP payload */
 
 #define L4RTP_MAGIC               "L4RT"
@@ -71,6 +77,11 @@ typedef struct {
     /* Buffer for partial TCP frame accumulation */
     uint8_t rx_buf[RX_BUFFER_SIZE];
     size_t rx_len;
+    size_t discard_prefix;          /* TCP bytes pending when a route was retired */
+    size_t resume_at;               /* Cursor into rx_buf, no secondary packet queue */
+    unsigned window_packets, window_bytes;
+    uint64_t window_us, paused_us;
+    uint64_t pace_waits, pace_total_us, pace_max_us;
 
     /* Destination UDP targets */
     struct sockaddr_in rtp_target;
@@ -108,6 +119,7 @@ static RouteTable g_routes;
 static IngressClient* g_clients[MAX_CLIENTS];
 static int g_client_count = 0;
 static uint64_t g_next_epoch = 1;
+static bool g_pacing = true;
 static int g_udp_sock = -1;
 static int g_epoll_fd = -1;
 static uint64_t g_next_rtcp_generation = 1;
@@ -144,6 +156,26 @@ static uint64_t now_ms(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) return UINT64_MAX;
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
+static uint64_t now_us(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return UINT64_MAX;
+    return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+}
+
+/* Use the batch timestamp across a read, not a clock syscall per packet.
+ * Never split a datagram, even if it alone exceeds the byte limit. */
+static bool admit_rtp(IngressClient *c, size_t bytes, uint64_t us) {
+    if (us - c->window_us >= RTP_WINDOW_US) {
+        c->window_us = us;
+        c->window_packets = c->window_bytes = 0;
+    }
+    if (c->window_packets && (c->window_packets >= RTP_WINDOW_PACKETS ||
+                              c->window_bytes + bytes > RTP_WINDOW_BYTES)) return false;
+    c->window_packets++;
+    c->window_bytes += bytes;
+    return true;
+}
+
 /* Epoch/generation tags avoid stale events referring to freed clients or reused fds. */
 static IngressClient* find_event_client(uint64_t tag) {
     for (int i = 0; i < g_client_count; i++) {
@@ -156,7 +188,8 @@ static IngressClient* find_event_client(uint64_t tag) {
 
 static bool update_feedback_interest(IngressClient* c) {
     struct epoll_event ev = {0};
-    ev.events = EPOLLIN | EPOLLRDHUP | EPOLLERR;
+    ev.events = EPOLLRDHUP | EPOLLERR;
+    if (!c->paused_us) ev.events |= EPOLLIN;
     if (c->tx_len > c->tx_off) ev.events |= EPOLLOUT;
     ev.data.u64 = (c->epoch << 2) | 2;
     return epoll_ctl(g_epoll_fd, EPOLL_CTL_MOD, c->fd, &ev) == 0;
@@ -296,6 +329,14 @@ static int update_client_targets_for_sn(const char* sn, int rtp_port, int rtcp_p
         IngressClient* c = g_clients[i];
         if (c && strcmp(c->sn, sn) == 0) {
             end_trace(c);
+            /* Retain framing across desktop rebinds, never the old media.
+             * A partial record belongs to the route that received its prefix. */
+            if (c->state == STATE_FRAMING) {
+                int pending = 0;
+                if (ioctl(c->fd, FIONREAD, &pending) < 0) c->camera_route_revoked = true;
+                c->discard_prefix = c->rx_len + (size_t)pending;
+            }
+            c->window_packets = c->window_bytes = 0;
             reset_feedback(c);
             c->last_rtp_time = c->last_rtcp_time = 0;
             c->last_rtp_monotonic_ms = 0;
@@ -488,33 +529,43 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
         remove_ingress_client(epoll_fd, c);
         return;
     }
+    bool resume = c->paused_us != 0;
+    if (resume) {
+        uint64_t waited = now_us() - c->paused_us;
+        if (waited < RTP_WINDOW_US) return;
+        c->pace_total_us += waited;
+        if (waited > c->pace_max_us) c->pace_max_us = waited;
+        c->paused_us = 0;
+    }
     for (int batch=0; batch<4; ++batch) {
-        if (c->rx_len >= sizeof(c->rx_buf)) {
-            fprintf(stderr, "[INGRESS] Buffer overflow from %s, disconnecting\n", c->peer_addr);
-            remove_ingress_client(epoll_fd, c);
-            return;
-        }
-
-        size_t space = sizeof(c->rx_buf) - c->rx_len;
-        uint8_t *dst = c->rx_buf + c->rx_len;
-        ssize_t n = c->trace ? trace_recv(c->trace, c->fd, dst, space) : recv(c->fd, dst, space, 0);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                break; /* All data currently read */
+        if (!resume) {
+            if (c->rx_len >= sizeof(c->rx_buf)) {
+                fprintf(stderr, "[INGRESS] Buffer overflow from %s, disconnecting\n", c->peer_addr);
+                remove_ingress_client(epoll_fd, c);
+                return;
             }
-            fprintf(stderr, "[INGRESS] recv error from %s: %s\n", c->peer_addr, strerror(errno));
-            remove_ingress_client(epoll_fd, c);
-            return;
-        }
-        if (n == 0) {
-            /* Client disconnected */
-            remove_ingress_client(epoll_fd, c);
-            return;
-        }
 
-        c->rx_len += (size_t)n;
-        c->last_activity = time(NULL);
-        c->last_activity_monotonic_ms = now_ms();
+            size_t space = sizeof(c->rx_buf) - c->rx_len;
+            uint8_t *dst = c->rx_buf + c->rx_len;
+            ssize_t n = c->trace ? trace_recv(c->trace, c->fd, dst, space) : recv(c->fd, dst, space, 0);
+            if (n < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break; /* All data currently read */
+                }
+                fprintf(stderr, "[INGRESS] recv error from %s: %s\n", c->peer_addr, strerror(errno));
+                remove_ingress_client(epoll_fd, c);
+                return;
+            }
+            if (n == 0) {
+                /* Client disconnected */
+                remove_ingress_client(epoll_fd, c);
+                return;
+            }
+
+            c->rx_len += (size_t)n;
+            c->last_activity = time(NULL);
+            c->last_activity_monotonic_ms = now_ms();
+        }
 
         /* Parse state machine: PREAMBLE */
         if (c->state == STATE_PREAMBLE) {
@@ -613,7 +664,9 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
 
         /* Parse state machine: FRAMING (Batch processing) */
         if (c->state == STATE_FRAMING) {
-            size_t off = 0;
+            size_t off = c->resume_at;
+            c->resume_at = 0;
+            uint64_t us = g_pacing ? now_us() : 0;
             while (c->rx_len - off >= 4) {
                 uint8_t type = c->rx_buf[off];
                 uint16_t payload_len = ((uint16_t)c->rx_buf[off + 2] << 8) | (uint16_t)c->rx_buf[off + 3];
@@ -631,6 +684,11 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
                     break;
                 }
 
+                if (off < c->discard_prefix) {
+                    if (type == L4RTP_FRAME_RTP || type == L4RTP_FRAME_RTCP) ++c->unrouted_packets;
+                    off += frame_total;
+                    continue;
+                }
                 const uint8_t* payload = c->rx_buf + off + 4;
                 if (!camera_connection_current(c)) {
                     remove_ingress_client(epoll_fd, c);
@@ -640,6 +698,12 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
                     bool rtp = type == L4RTP_FRAME_RTP;
                     if ((rtp ? c->rtp_port : c->rtcp_port) <= 0) {
                         ++c->unrouted_packets;
+                    } else if (rtp && g_pacing && !admit_rtp(c, payload_len, us)) {
+                        c->paused_us = now_us();
+                        c->resume_at = off;
+                        ++c->pace_waits;
+                        if (!resume && !update_feedback_interest(c)) remove_ingress_client(epoll_fd, c);
+                        return;
                     } else {
                         ssize_t sent = rtp
                             ? sendto(g_udp_sock, payload, payload_len, MSG_DONTWAIT,
@@ -675,8 +739,13 @@ static void process_ingress_data(int epoll_fd, IngressClient* c) {
                     memmove(c->rx_buf, c->rx_buf + off, c->rx_len - off);
                 }
                 c->rx_len -= off;
+                c->discard_prefix = off < c->discard_prefix ? c->discard_prefix - off : 0;
             }
             if (c->trace && c->rx_len) c->trace->report.partial++;
+            if (resume) {
+                if (!update_feedback_interest(c)) remove_ingress_client(epoll_fd, c);
+                return;
+            }
         }
     }
 }
@@ -693,9 +762,10 @@ typedef struct {
 typedef struct {
     char sn[128], peer[64];
     uint64_t epoch, rtp, rtcp, packets, reports, unrouted, keepalives, bytes,
-             connected, activity, last_rtp, last_rtcp, errors, dropped, last_ms;
+             connected, activity, last_rtp, last_rtcp, errors, dropped, last_ms,
+             pace_waits, pace_total_us, pace_max_us, pace_pending;
 } Snapshot;
-_Static_assert(sizeof(Command)==168 && sizeof(Snapshot)==312, "engine ABI");
+_Static_assert(sizeof(Command)==168 && sizeof(Snapshot)==344, "engine ABI");
 
 static int change(const Command *cmd) {
     RouteEntry *r = find_route(cmd->sn);
@@ -779,7 +849,9 @@ static bool control(int fd) {
                 .packets=c->rtp_packets, .reports=c->rtcp_packets, .unrouted=c->unrouted_packets,
                 .keepalives=c->keepalive_packets, .bytes=c->total_bytes, .connected=c->connect_time,
                 .activity=c->last_activity, .last_rtp=c->last_rtp_time, .last_rtcp=c->last_rtcp_time,
-                .errors=c->send_errors, .dropped=c->feedback_dropped, .last_ms=c->last_rtp_monotonic_ms};
+                .errors=c->send_errors, .dropped=c->feedback_dropped, .last_ms=c->last_rtp_monotonic_ms,
+                .pace_waits=c->pace_waits, .pace_total_us=c->pace_total_us, .pace_max_us=c->pace_max_us,
+                .pace_pending=c->paused_us ? c->rx_len-c->resume_at : 0};
             safe_strcpy(s->sn,c->sn,sizeof s->sn);
             safe_strcpy(s->peer,c->peer_addr,sizeof s->peer);
         }
@@ -799,21 +871,17 @@ int media_run(int fd, int port) {
     if (epoll_ctl(epoll_fd,EPOLL_CTL_ADD,ingress_listen_fd,&ev)) goto end;
     ev.data.u64 = 1;
     if (epoll_ctl(epoll_fd,EPOLL_CTL_ADD,fd,&ev)) goto end;
+    const char *pacing = getenv("L4MEDIA_RTP_PACING");
+    g_pacing = !pacing || strcmp(pacing, "0") != 0;
     struct epoll_event events[MAX_EPOLL_EVENTS];
+    int timeout = 100;
     for (;;) {
-        int n_events = epoll_wait(epoll_fd,events,MAX_EPOLL_EVENTS,100);
+        int n_events = epoll_wait(epoll_fd,events,MAX_EPOLL_EVENTS,timeout);
         if (n_events<0) {
             if (errno==EINTR) continue;
             goto end;
         }
         reap();
-        uint64_t now = now_ms();
-        for (int i=g_client_count-1; i>=0; --i) {
-            IngressClient *c = g_clients[i];
-            if (c->trace && now >= c->trace->report.until_ms) end_trace(c);
-            if (!camera_connection_current(c) || now-c->last_activity_monotonic_ms>CLIENT_IDLE_TIMEOUT_SEC*1000)
-                remove_ingress_client(epoll_fd,c);
-        }
         for (int i = 0; i < n_events; i++) {
             if (events[i].data.u64 == 0) {
                 /* Accept incoming ingress connection */
@@ -848,11 +916,25 @@ int media_run(int fd, int port) {
                     remove_ingress_client(epoll_fd, c);
                     continue;
                 }
-                if (events[i].events & EPOLLIN) process_ingress_data(epoll_fd, c);
+                if (!c->paused_us && (events[i].events & EPOLLIN)) process_ingress_data(epoll_fd, c);
                 c = find_event_client(tag); /* recv can disconnect/free the client */
                 if (c && (events[i].events & EPOLLOUT) && !flush_feedback(c)) {
                     remove_ingress_client(epoll_fd, c);
                 }
+            }
+        }
+        /* Service control and feedback first. Only bursts shorten epoll's
+         * normal wait. No per-stream timers or idle pacing ticks. */
+        timeout = 100;
+        uint64_t now = now_ms();
+        for (int i=g_client_count-1; i>=0; --i) {
+            IngressClient *c = g_clients[i];
+            if (c->trace && now >= c->trace->report.until_ms) end_trace(c);
+            if (!camera_connection_current(c) || now-c->last_activity_monotonic_ms>CLIENT_IDLE_TIMEOUT_SEC*1000)
+                remove_ingress_client(epoll_fd,c);
+            else if (c->paused_us) {
+                process_ingress_data(epoll_fd,c);
+                if (i < g_client_count && g_clients[i]->paused_us) timeout = 1;
             }
         }
     }

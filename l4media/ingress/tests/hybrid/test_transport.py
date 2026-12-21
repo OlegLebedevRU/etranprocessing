@@ -1,6 +1,7 @@
 """Socket regressions for the session-only media engine."""
 
 import asyncio
+import os
 import socket
 import struct
 
@@ -12,7 +13,8 @@ from app.engine import Engine, monotonic_ms
 
 
 @pytest_asyncio.fixture
-async def listener():
+async def listener(request, monkeypatch):
+    monkeypatch.setenv("L4MEDIA_RTP_PACING", getattr(request, "param", "1"))
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
@@ -216,3 +218,36 @@ async def test_two_channels_same_terminal(listener):
             await e.change(2, "unit:desktop", generation=2)
             first.sendall(frame + b"C")
             assert camera.recv(8) == b"C"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listener", ["1", "0"], indirect=True)
+async def test_burst_order_and_quiet_path(listener):
+
+    sn = "burst:desktop"
+    with socket.socket(type=socket.SOCK_DGRAM) as receiver:
+        receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2**20)
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(2)
+        await listener.change(
+            1,
+            sn,
+            generation=1,
+            version=3,
+            rtp=receiver.getsockname()[1],
+            ip="127.0.0.1",
+            deadline=monotonic_ms() + 30000,
+        )
+        with socket.create_connection(("127.0.0.1", listener.port), timeout=1) as tcp:
+            tcp.sendall(b"L4RT\x02\x01\x00\x05burst")
+            for n in (12, 119):
+                packets = [struct.pack("!BBHII", 128, 97, i, n, 1) + bytes(1000) for i in range(n)]
+                tcp.sendall(b"".join(struct.pack("!BBH", 1, 0, len(p)) + p for p in packets))
+                assert [receiver.recv(1500) for _ in packets] == packets
+                row = (await listener.stats(sn))[0]
+                assert row["rtp_pacing_pending_bytes"] == 0
+                if n == 119 and os.environ["L4MEDIA_RTP_PACING"] == "1":
+                    assert row["rtp_pacing_waits"] >= 2
+                    assert row["rtp_pacing_total_us"] >= row["rtp_pacing_max_wait_us"] >= 1000
+                else:
+                    assert row["rtp_pacing_waits"] == row["rtp_pacing_total_us"] == 0

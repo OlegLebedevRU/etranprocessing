@@ -10,7 +10,7 @@ from typing import Any
 import l4media_native
 
 COMMAND = struct.Struct("=Q6I4s128s4x")
-ROW = struct.Struct("=128s64s15Q")
+ROW = struct.Struct("=128s64s19Q")
 type Data = dict[str, Any]
 
 
@@ -37,6 +37,10 @@ def unpack(row: tuple[Any, ...]) -> Data:
         errors,
         dropped,
         last_ms,
+        pace_waits,
+        pace_total_us,
+        pace_max_us,
+        pace_pending,
     ) = row
     now = int(time.time())
     idle = max(0, now - activity)
@@ -79,6 +83,10 @@ def unpack(row: tuple[Any, ...]) -> Data:
         "last_activity_at": activity,
         "send_errors": errors,
         "feedback_dropped": dropped,
+        "rtp_pacing_waits": pace_waits,
+        "rtp_pacing_total_us": pace_total_us,
+        "rtp_pacing_max_wait_us": pace_max_us,
+        "rtp_pacing_pending_bytes": pace_pending,
     }
 
 

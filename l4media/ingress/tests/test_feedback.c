@@ -46,9 +46,69 @@ static void feedback(int janus, struct sockaddr_in* sender, IngressClient* c, in
     assert(memcmp(out + 4, pli, 12) == 0);
 }
 
+static void test_pacing(void) {
+    IngressClient budget = {0};
+    assert(admit_rtp(&budget, RTP_WINDOW_BYTES, 1000));
+    assert(!admit_rtp(&budget, 1, 1999));
+    assert(admit_rtp(&budget, MAX_RTP_PAYLOAD_SIZE, 2000));
+    assert(!admit_rtp(&budget, 1, 2000));
+
+    struct sockaddr_in first, second, sender;
+    int a = janus_socket(&first), b = janus_socket(&second), peer[2];
+    g_udp_sock = create_udp_socket();
+    assert(g_udp_sock >= 0);
+    Command cmd = {.op=1, .generation=1, .rtp=ntohs(first.sin_port), .rtcp=ntohs(first.sin_port),
+                   .ip=first.sin_addr, .deadline=now_ms()+10000, .sn="Z"};
+    assert(change(&cmd) == 0);
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, peer) == 0);
+    IngressClient *c = add_ingress_client(g_epoll_fd, peer[0], "local", 1);
+    assert(c);
+    strcpy(c->sn, "Z");
+    publish_sr(c, peer[1], a, &sender);
+    uint8_t frame[16] = {1,0,0,12,128,97};
+    uint8_t burst[sizeof(frame)*(RTP_WINDOW_PACKETS+5)];
+    for (size_t i=0; i<sizeof(burst); i+=sizeof(frame)) memcpy(burst+i, frame, sizeof(frame));
+    assert(send(peer[1], burst, sizeof(burst), 0) == sizeof(burst));
+    process_ingress_data(g_epoll_fd, c);
+    assert(c->paused_us && c->pace_waits == 1 && c->rtp_packets == RTP_WINDOW_PACKETS);
+    feedback(a, &sender, c, peer[1], 42);
+    cmd.op = 2;
+    assert(change(&cmd) == 1);
+    /* More stale TCP data, including the start of a fragmented record. */
+    assert(send(peer[1], burst, 18, 0) == 18);
+    cmd.op = 1;
+    cmd.generation++;
+    cmd.rtp = ntohs(second.sin_port);
+    assert(change(&cmd) == 1);
+    assert(send(peer[1], frame+2, 14, 0) == 14);
+    frame[7] = 77;
+    assert(send(peer[1], frame, sizeof(frame), 0) == sizeof(frame));
+    c->paused_us -= RTP_WINDOW_US;
+    process_ingress_data(g_epoll_fd, c);
+    process_ingress_data(g_epoll_fd, c);
+    assert(!c->paused_us && c->unrouted_packets == 7);
+    uint8_t out[16];
+    assert(recv(b, out, sizeof(out), 0) == 12 && out[3] == 77);
+    assert(recv(b, out, sizeof(out), 0) < 0 && errno == EAGAIN);
+    assert(send(peer[1], burst, sizeof(burst), 0) == sizeof(burst));
+    process_ingress_data(g_epoll_fd, c);
+    assert(c->paused_us);
+    find_route("Z")->deadline = now_ms();
+    reap();
+    c->paused_us -= RTP_WINDOW_US;
+    uint64_t count = c->rtp_packets;
+    process_ingress_data(g_epoll_fd, c);
+    assert(!c->paused_us && c->rtp_packets == count && !g_routes.count);
+    remove_ingress_client(g_epoll_fd, c);
+    close(peer[1]); close(a); close(b); close(g_udp_sock);
+    g_udp_sock = -1;
+    memset(&g_routes, 0, sizeof(g_routes));
+}
+
 int main(void) {
     g_epoll_fd = epoll_create1(0);
     assert(g_epoll_fd >= 0);
+    test_pacing();
     struct in_addr loopback = {.s_addr=htonl(INADDR_LOOPBACK)};
     g_routes.entries[0].ip = g_routes.entries[1].ip = loopback;
     int a[2], b[2];
