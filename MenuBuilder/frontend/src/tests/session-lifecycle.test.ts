@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   SessionLifecycleCoordinator,
   isInputPermitted,
+  renewalIntervalMs,
   type SessionCallbacks,
 } from "../utils/sessionLifecycle";
 
@@ -26,6 +27,33 @@ describe("SessionLifecycleCoordinator & Reproduction Tests", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it.each([true, false])("restores normal cadence after a transient failure (camera=%s)", async camera => {
+    const renew = vi.fn().mockRejectedValueOnce({ status: 503 }).mockResolvedValue(undefined);
+    const coordinator = new SessionLifecycleCoordinator({
+      onKeepaliveRequest: renew, onReleaseRequest: vi.fn(),
+      onSessionTerminated: vi.fn(), onLeaseLost: vi.fn(),
+    });
+    const interval = camera ? 10000 : 5000;
+    coordinator.startSession({ deviceId: 1, leaseId: "lease", streamInstanceId: "stream",
+      keepaliveIntervalMs: renewalIntervalMs(15, camera) });
+    await vi.advanceTimersByTimeAsync(interval - 1);
+    expect(renew).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2001);
+    expect(renew).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(interval - 1);
+    expect(renew).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(renew).toHaveBeenCalledTimes(3);
+    await coordinator.stopSession();
+  });
+
+  it("keeps short or unknown renewal hints conservative", () => {
+    for (const camera of [true, false]) {
+      expect(renewalIntervalMs(6, camera)).toBe(3000);
+      expect(renewalIntervalMs(0, camera)).toBe(5000);
+    }
   });
 
   it("F3: Detaching input does NOT release the lease; keepalive continues ticking", async () => {

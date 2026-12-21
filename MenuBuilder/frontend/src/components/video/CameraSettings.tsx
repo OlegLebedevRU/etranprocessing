@@ -62,6 +62,15 @@ export function CameraSettings({ device, org, operator, viewing, freshFrames = f
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController(); lifecycle.current = controller;
+    return () => { controller.abort(); confirmation.current?.destroy(); };
+  }, [device, enabled]);
+
+  // A healthy viewer cannot edit settings. Keep presence, reconnect and the
+  // 30 s safety refresh, then read immediately when leaving passive viewing.
+  const passive = viewing && freshFrames && !panel && !busy;
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
     let fetching = false;
     const load = async () => {
       if (fetching || mutation.current) return;
@@ -73,11 +82,12 @@ export function CameraSettings({ device, org, operator, viewing, freshFrames = f
           (typeof error?.response?.data?.detail === "string" ? error.response.data.detail : "Состояние камеры недоступно"));
       } finally { fetching = false; }
     };
-    const off = onChange(device, ["camera","presence","stream"], () => void load());
+    const off = onChange(device, passive ? ["presence"] : ["camera","presence","stream"], () => void load());
+    setNow(Date.now());
     void load();
     const poll = setInterval(() => { setNow(Date.now()); void load(); }, 30000);
-    return () => { off(); controller.abort(); clearInterval(poll); confirmation.current?.destroy(); };
-  }, [device, enabled]);
+    return () => { off(); controller.abort(); clearInterval(poll); };
+  }, [device, enabled, passive]);
   const snapshot = data?.snapshot ?? null;
   const camera = snapshot?.cameras.find(item => item.camera_id === "cam:ip000001");
   const configValid = configFresh(snapshot, camera, now);

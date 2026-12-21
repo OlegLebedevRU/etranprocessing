@@ -36,7 +36,7 @@ import {
   stopDeviceStream,
   StreamPresenceInfo,
 } from "../api/video";
-import { SessionLifecycleCoordinator } from "../utils/sessionLifecycle";
+import { renewalIntervalMs, SessionLifecycleCoordinator } from "../utils/sessionLifecycle";
 import { JanusStreamingClient } from "../api/janusClient";
 import { useSession } from "../session/SessionContext";
 import { useRemoteControl } from "../hooks/useRemoteControl";
@@ -255,7 +255,6 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const janusClientRef = useRef<JanusStreamingClient | null>(null);
   const statsTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const keepaliveTimerRef = useRef<any>(null);
   const leaseRef = useRef<{ id: string; deviceId: number } | null>(null);
   const prevFramesRef = useRef<{ frames: number; time: number } | null>(null);
 
@@ -857,7 +856,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         leaseId: leaseRes.lease_id,
         streamInstanceId: startRes.stream_instance_id,
         qualityWriterKey,
-        keepaliveIntervalMs: (leaseRes.keepalive_sec ? Math.min(leaseRes.keepalive_sec / 2, 5) : 5) * 1000,
+        keepaliveIntervalMs: renewalIntervalMs(leaseRes.keepalive_sec, cameraOnly),
       });
 
       // 4. Подключение WebRTC-клиента Janus

@@ -6,6 +6,13 @@
  * input validation.
  */
 
+// Camera publishers request a 60 s lease. Leave time for three 8 s attempts
+// and two 2 s retries. Desktop and input retain their existing cadence.
+export function renewalIntervalMs(keepaliveSec: number, cameraOnly: boolean): number {
+  if (!Number.isFinite(keepaliveSec) || keepaliveSec <= 0) return 5000;
+  return cameraOnly && keepaliveSec >= 15 ? 10000 : Math.min(keepaliveSec * 500, 5000);
+}
+
 export interface SessionConfig {
   deviceId: number;
   leaseId: string;
@@ -34,7 +41,6 @@ export class SessionLifecycleCoordinator {
   private generation = 0;
   private currentSession: SessionConfig | null = null;
   private keepaliveTimer: ReturnType<typeof setTimeout> | null = null;
-  private isRenewing = false;
   private renewal: AbortController | null = null;
   private isTearingDown = false;
   private consecutiveFailures = 0;
@@ -77,12 +83,11 @@ export class SessionLifecycleCoordinator {
     this.renewal?.abort();
     this.renewal = null;
     this.currentSession = { ...config };
-    this.isRenewing = false;
     this.isTearingDown = false;
     this.consecutiveFailures = 0;
 
     if (config.publisherOwned !== false) {
-      this.scheduleNextKeepalive(epoch, config.keepaliveIntervalMs ?? this.defaultIntervalMs);
+      this.scheduleNextKeepalive(epoch);
     }
     return epoch;
   }
@@ -92,7 +97,7 @@ export class SessionLifecycleCoordinator {
    * and executes a single release request for the lease.
    */
   public async stopSession(reason = "normal"): Promise<void> {
-    if (!this.currentSession && !this.isRenewing) {
+    if (!this.currentSession && !this.renewal) {
       return;
     }
 
@@ -106,7 +111,6 @@ export class SessionLifecycleCoordinator {
 
     const sessionToRelease = this.currentSession;
     this.currentSession = null;
-    this.isRenewing = false;
 
     if (sessionToRelease) {
       try {
@@ -187,35 +191,24 @@ export class SessionLifecycleCoordinator {
     }
   }
 
-  private scheduleNextKeepalive(epoch: number, delayMs: number): void {
+  private scheduleNextKeepalive(epoch: number, retryMs?: number): void {
     this.clearKeepaliveTimer();
     if (epoch !== this.generation || this.isTearingDown || !this.currentSession) {
       return;
     }
 
-    const scheduled = performance.now();
-    this.keepaliveTimer = setTimeout(() => {
-      console.debug("[SessionLifecycle] renew timer", { epoch, lateMs: Math.round(performance.now() - scheduled - delayMs) });
-      void this.executeKeepaliveTick(epoch, delayMs);
-    }, delayMs);
+    const delayMs = retryMs ?? this.currentSession.keepaliveIntervalMs ?? this.defaultIntervalMs;
+    this.keepaliveTimer = setTimeout(() => void this.executeKeepaliveTick(epoch), delayMs);
   }
 
-  private async executeKeepaliveTick(epoch: number, intervalMs: number): Promise<void> {
-    if (epoch !== this.generation || this.isTearingDown || !this.currentSession) {
+  private async executeKeepaliveTick(epoch: number): Promise<void> {
+    if (epoch !== this.generation || this.isTearingDown || !this.currentSession || this.renewal) {
       return;
     }
 
-    // Prevent overlapping requests
-    if (this.isRenewing) {
-      this.scheduleNextKeepalive(epoch, 1000);
-      return;
-    }
-
-    this.isRenewing = true;
     const { deviceId, leaseId } = this.currentSession;
     const controller = new AbortController();
     this.renewal = controller;
-    const started = performance.now();
     let deadline: ReturnType<typeof setTimeout> | undefined;
 
     try {
@@ -237,15 +230,13 @@ export class SessionLifecycleCoordinator {
       }
 
       this.consecutiveFailures = 0;
-      this.isRenewing = false;
-      this.scheduleNextKeepalive(epoch, intervalMs);
+      this.scheduleNextKeepalive(epoch);
     } catch (error: any) {
       // Check generation again: if session was stopped or changed, ignore error completely
       if (epoch !== this.generation || this.isTearingDown || !this.currentSession) {
         return;
       }
 
-      this.isRenewing = false;
       const status = error?.response?.status || error?.status;
       const detail =
         error?.response?.data?.detail ||
@@ -274,7 +265,6 @@ export class SessionLifecycleCoordinator {
     } finally {
       clearTimeout(deadline);
       if (this.renewal === controller) this.renewal = null;
-      console.debug("[SessionLifecycle] renew completed", { epoch, elapsedMs: Math.round(performance.now() - started), aborted: controller.signal.aborted });
     }
   }
 }
