@@ -209,15 +209,16 @@ def wait_for(target, timeout, expected):
         time.sleep(0.35)
 
 
-def launch(seconds, mode="camera"):
+def launch(seconds, mode="camera", camera_profile="default"):
     import shutil
 
     if running():
         key = current()
+        path = RUNS / key / "meta.json" if key else None
+        meta = json.loads(path.read_text()) if path and path.is_file() else {}
         if (
-            key
-            and (RUNS / key / "meta.json").exists()
-            and json.loads((RUNS / key / "meta.json").read_text()).get("mode", "camera") != mode
+            meta.get("mode", "camera") != mode
+            or meta.get("camera_profile", "default") != camera_profile
         ):
             raise TankError("running mode differs, stop that run first", 4)
         return key, False
@@ -226,7 +227,12 @@ def launch(seconds, mode="camera"):
     folder = RUNS / key
     folder.mkdir()
     started = datetime.now(UTC)
-    meta = dict(mode=mode, started_at=started.isoformat(timespec="seconds"), seconds=seconds)
+    meta = dict(
+        mode=mode,
+        camera_profile=camera_profile,
+        started_at=started.isoformat(timespec="seconds"),
+        seconds=seconds,
+    )
     (folder / "meta.json").write_text(json.dumps(meta))
     for file in ("errors.log", "1.jsonl", "2.jsonl", "3.jsonl"):
         (folder / file).touch()
@@ -254,6 +260,7 @@ def launch(seconds, mode="camera"):
         "armed",
         str(seconds),
         mode,
+        camera_profile,
     )
     previous = sorted(
         (
@@ -304,6 +311,7 @@ def arguments():
         if action in ("wait", "stop", "status", "logs"):
             cmd.add_argument("--run-id")
         if action == "start":
+            cmd.add_argument("--camera-profile", choices=("low", "default"), default="default")
             cmd.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
             cmd.add_argument("--seconds", type=bounded(10, 3600), default=600)
         if action == "wait":
@@ -348,7 +356,7 @@ def run(args: argparse.Namespace) -> dict:
         return wait_for(args.target, args.timeout, args.run_id or current())
     with locked():
         if args.action == "start":
-            key, created = launch(args.seconds, args.mode)
+            key, created = launch(args.seconds, args.mode, args.camera_profile)
             if not key:
                 raise TankError("active unit without run ID")
             try:

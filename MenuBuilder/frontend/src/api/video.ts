@@ -14,7 +14,12 @@ export interface VideoSessionResponse {
 }
 
 export type CodecPolicy = "auto" | "h264" | "h265";
+export type CameraScale = { size: string } | { target_fps: number };
 export interface RuntimeQuality {
+  report?: {
+    supported_targets?: string[];
+    actual?: { configured?: { size?: string; target_fps?: number }; coded_width?: number; coded_height?: number; nominal_fps?: number };
+  };
   quality_revision?: string;
   bitrate_min_kbps?: number;
   requested_kbps?: number;
@@ -47,10 +52,10 @@ export async function getRuntimeQuality(device: number, stream: string, signal: 
   return data;
 }
 
-export async function setRuntimeQuality(device: number, lease: string, stream: string, kbps: number, writerKey: string, signal: AbortSignal, rasterStep?: number, qualityRevision?: string): Promise<void> {
+export async function setRuntimeQuality(device: number, lease: string, stream: string, kbps: number, writerKey: string, signal: AbortSignal, rasterStep?: number, qualityRevision?: string, scale?: CameraScale): Promise<void> {
   await client.post(`/v1/video/devices/${device}/stream/quality`, {
     lease_id: lease, stream_instance_id: stream, writer_key: writerKey,
-    ...(qualityRevision ? { quality_revision: qualityRevision, target: { target_bitrate_kbps: kbps } } : { target_bitrate_kbps: kbps }),
+    ...(qualityRevision ? { quality_revision: qualityRevision, target: scale ?? { target_bitrate_kbps: kbps } } : { target_bitrate_kbps: kbps }),
     ...(rasterStep === undefined ? {} : { raster_step: rasterStep }),
   }, { signal });
 }

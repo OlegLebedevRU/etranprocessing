@@ -1,7 +1,7 @@
-import type { RuntimeQuality } from "../api/video";
+import type { CameraScale, RuntimeQuality } from "../api/video";
 import type { VideoReceiveStats } from "../api/janusClient";
 
-export interface DesktopQualityTarget { kbps: number; rasterStep?: number }
+export interface DesktopQualityTarget { kbps: number; rasterStep?: number; scale?: CameraScale }
 
 /** Only the publisher runs this policy. Transport reports never issue commands.
  * Halve on queue pressure/delay; recover 10% of the selected ceiling
@@ -23,7 +23,7 @@ export class DesktopQualityPolicy {
     return this.observeTarget(quality, stats, now)?.kbps ?? null;
   }
 
-  observeTarget(quality: RuntimeQuality, stats: VideoReceiveStats | null, now: number): DesktopQualityTarget | null {
+  observeTarget(quality: RuntimeQuality, stats: VideoReceiveStats | null, now: number, holdRecovery = false): DesktopQualityTarget | null {
     const previous = this.previous;
     this.previous = stats;
     // Compare actual track delivery with the 90 kHz source clock. Video element
@@ -108,7 +108,7 @@ export class DesktopQualityPolicy {
         // an encoder and produce a large IDR even after the network recovers.
         const nextRasterBudget = Math.max(floor, Math.floor(ceiling / 4 ** Math.max(0, step - 1)));
         if (step > 0 && current >= nextRasterBudget) {
-          if (now - this.rasterFailedAt >= this.rasterRetryMs) {
+          if (!holdRecovery && now - this.rasterFailedAt >= this.rasterRetryMs) {
             target = current; targetStep--;
             this.raisedStep = targetStep;
           }

@@ -59,6 +59,10 @@ test("unknown busy is a deferred check rather than absence of HEVC", async ({ pa
 });
 
 test("desktop transport rejection shows configuration cause and releases the pending lease", async ({ page }) => {
+  // The player opens the socket before acquiring the lease. Rejected START never sends Janus create.
+  await page.routeWebSocket("**/janus-ws", socket => {
+    socket.onMessage(() => { throw new Error("Unexpected signaling before START admission"); });
+  });
   const observed = await desktop(page);
   const actions: string[] = [];
   await page.route("**/api/v1/video/devices/773/**", async route => {

@@ -1,3 +1,4 @@
+import { VideoReceiveMonitor } from "../utils/videoReceive";
 import { openPortalChannel, type PortalChannel } from "../utils/portalSocket";
 import { publishChange, publishQuality } from "../utils/portalChanges";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -259,9 +260,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const janusClientRef = useRef<JanusStreamingClient | null>(null);
-  const statsTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const leaseRef = useRef<{ id: string; deviceId: number } | null>(null);
-  const prevFramesRef = useRef<{ frames: number; time: number } | null>(null);
 
   // Загрузка терминалов и их адресов
   const directoryRequest = useRef<AbortController | null>(null);
@@ -310,16 +309,11 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     message.error(msg);
   }, []);
 
-  // Хук удалённого управления (мышь/клавиатура)
-  const lastFrameGrowthTimeRef = useRef<number>(Date.now());
 
   const clearPlayer = useCallback(() => {
     const client = janusClientRef.current;
     janusClientRef.current = null;
     void client?.stop();
-    if (statsTimerRef.current) clearInterval(statsTimerRef.current);
-    statsTimerRef.current = null;
-    prevFramesRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     setIsSessionActive(false);
     setActiveStream(null);
@@ -356,8 +350,30 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     })
   );
 
-  const readQualityStats = useCallback(async () =>
-    janusClientRef.current?.getVideoReceiveStats() ?? null, []);
+  const streamId = activeStream?.stream_instance_id;
+  const monitor = useMemo(() => new VideoReceiveMonitor(), [streamId]);
+  useEffect(() => {
+    const client = janusClientRef.current;
+    if (!isSessionActive || !streamId || !client) return;
+    let lastGrowth = performance.now(), updateAt = 0;
+    const unsubscribe = monitor.subscribe(({ window: w }) => {
+      if (client !== janusClientRef.current) return;
+      const now = performance.now();
+      if (w?.fps) {
+        lastGrowth = now;
+        if (now >= updateAt) {
+          setStatusText(`В эфире (${Math.round(w.fps)} кадр/сек)`);
+          updateAt = now + 5000;
+        }
+      } else if (now - lastGrowth > 15000) {
+        setStatusText("Ожидание изображения (кадры не поступают)");
+        updateAt = 0;
+      }
+    });
+    const stop = monitor.start(client, videoRef.current);
+    return () => { unsubscribe(); stop(); };
+  }, [monitor, streamId, isSessionActive]);
+  const singleViewer = useCallback(async () => janusClientRef.current?.singleViewer() ?? false, []);
   const coordinatedSession = coordinatorRef.current.session;
   const runtimeQuality = useDesktopQuality(
     isSessionActive && (activeStream?.mode === "desktop" || cameraOnly) && activeStream?.stream_instance_id
@@ -370,7 +386,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           && (!cameraOnly || adaptiveQuality)
           && coordinatedSession?.streamInstanceId === activeStream.stream_instance_id
           && !!coordinatedSession?.leaseId,
-      } : null, readQualityStats);
+      } : null, monitor, singleViewer);
 
   const rc = useRemoteControl({
     deviceId: selectedDevice?.device_id ?? null,
@@ -856,39 +872,6 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       setStreamStage("running");
       setIsSessionActive(true);
       setStatusText("Ожидание изображения");
-      // HTTP/ACK/signaling is not decoded video; freshFrames drives the live badge.
-
-      // Decoded frames come from the local WebRTC connection; no HTTP status poll.
-      prevFramesRef.current = null;
-      lastFrameGrowthTimeRef.current = Date.now();
-      let statsBusy = false;
-      statsTimerRef.current = setInterval(async () => {
-        if (statsBusy || janusClientRef.current !== client) return;
-        statsBusy = true;
-        try {
-          const stat = await client.getVideoReceiveStats();
-          if (janusClientRef.current !== client || !stat) return;
-          const now = Date.now();
-          const previous = prevFramesRef.current;
-          prevFramesRef.current = { frames: stat.framesDecoded, time: stat.timestamp };
-          if (!previous) {
-            if (stat.framesDecoded > 0) lastFrameGrowthTimeRef.current = now;
-            return;
-          }
-          const elapsed = (stat.timestamp - previous.time) / 1000;
-          const decoded = stat.framesDecoded - previous.frames;
-          if (decoded > 0 && elapsed > 0) {
-            lastFrameGrowthTimeRef.current = now;
-            setStatusText(`В эфире (${Math.round(decoded / elapsed)} кадр/сек)`);
-          } else if (now - lastFrameGrowthTimeRef.current > 15000) {
-            setStatusText("Ожидание изображения (кадры не поступают)");
-          }
-        } catch (e) {
-          console.warn("WebRTC stats error", e);
-        } finally {
-          statsBusy = false;
-        }
-      }, 5000);
     } catch (err: any) {
       if (attempt.signal.aborted) {
         if (unregisteredLease) await releasePublisher(deviceId, unregisteredLease);
@@ -1174,7 +1157,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                 cameraShowStats={showCameraStats} onCameraShowStats={setShowCameraStats}
                 cameraMetrics={cameraOnly && activeStream?.stream_instance_id ? <StreamQualityOverlay inline
                   stream={activeStream.stream_instance_id} codec={activeStream.descriptor?.tracks[0]?.codec}
-                  videoRef={videoRef} readStats={readQualityStats} quality={runtimeQuality} /> : undefined}
+                  videoRef={videoRef} monitor={monitor} quality={runtimeQuality} /> : undefined}
                 cameraOnly={cameraOnly} settingsBusy={cameraSettingsBusy} cameraStartReady={nativeStartReady}
                 device={selectedDevice} name={terminalNames[selectedDevice.device_id]} address={terminalAddresses[selectedDevice.device_id]}
                 inventory={inventory} source={selectedSourceKey} profile={selectedProfile}
@@ -1206,7 +1189,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
               {showPlayer && <VideoPlayerScreen
                 qualityOverlay={(!cameraOnly || showCameraStats) && activeStream?.stream_instance_id ? <StreamQualityOverlay
                   stream={activeStream.stream_instance_id} profile={cameraOnly ? undefined : activeStream.descriptor?.profile_id}
-                  codec={activeStream.descriptor?.tracks[0]?.codec} videoRef={videoRef} readStats={readQualityStats} quality={runtimeQuality} /> : null}
+                  codec={activeStream.descriptor?.tracks[0]?.codec} videoRef={videoRef} monitor={monitor} quality={runtimeQuality} /> : null}
                 fullSourceFrame={activeStream?.descriptor?.contract_version === 3
                   && activeStream.descriptor.source_type === "desktop"}
                 cameraOnly={cameraOnly}

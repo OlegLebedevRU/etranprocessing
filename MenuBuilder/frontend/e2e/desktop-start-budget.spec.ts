@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 // Run the real page lifecycle against deferred HTTP and a signaling-only Janus.
 // No producer, external WebSocket, or device is contacted.
-async function portal(page: Page) {
+async function portal(page: Page, probe?: { viewers: number; step: number }) {
   const posts: { path: string; body: any }[] = [];
   let completeLease: (() => void) | undefined;
   let completeStart: (() => void) | undefined;
@@ -15,6 +15,7 @@ async function portal(page: Page) {
       const message = JSON.parse(String(raw));
       if (message.janus === "message") signaling++;
       socket.send(JSON.stringify({ janus: "success", transaction: message.transaction,
+        ...(message.body?.request === "info" && probe ? { plugindata: { data: { info: { id: 1, viewers: probe.viewers } } } } : {}),
         data: { id: message.janus === "create" ? 1 : 2 } }));
     });
   });
@@ -37,6 +38,12 @@ async function portal(page: Page) {
     if (path.endsWith("/stream/start")) {
       await new Promise<void>(resolve => { completeStart = resolve; });
       data = { stream_instance_id: "fixture-stream", state: "running", media: { janus_ws: "/janus-ws", mountpoint_id: 1 } };
+    }
+    if (probe && path.endsWith("/stream/quality")) {
+      if (request.method() === "POST") probe.step = request.postDataJSON().raster_step;
+      data = { available: true, transport_available: true, transport_pressure: false,
+        generation: 1, report_age_ms: 0, status: "nominal", raster_available: true, raster_step: probe.step,
+        initial_width: 1920, initial_height: 1080, applied_kbps: 2000, ceiling_kbps: 2000 };
     }
     await route.fulfill({ json: data });
   });
@@ -109,4 +116,30 @@ test("a failed Janus handshake never acquires a lease or starts a producer", asy
   await page.getByRole("button", { name: /Fixture display/ }).click();
   await expect(page.getByText("fixture unavailable", { exact: false }).first()).toBeVisible();
   expect(state.posts).toHaveLength(0);
+});
+
+test("exclusive decoder adjustment and shared recovery", async ({ page }) => {
+  await page.addInitScript(() => {
+    let n = 0;
+    Object.defineProperty(RTCPeerConnection.prototype, "connectionState", { get: () => "connected" });
+    Object.defineProperty(RTCPeerConnection.prototype, "getStats", { value: async () => {
+      n++;
+      return new Map([["in", { id: "in", type: "inbound-rtp", kind: "video", timestamp: n * 1000,
+        packetsReceived: n * 100, packetsLost: 0, framesReceived: n * 20,
+        framesDecoded: n * 10, framesDropped: n * 8, totalDecodeTime: n * .4 }]]);
+    } });
+  });
+  const probe = { viewers: 1, step: 0 };
+  const state = await portal(page, probe);
+  await page.getByRole("button", { name: /Fixture display/ }).click();
+  await expect.poll(() => state.posts.some(p => p.path.endsWith("/control/lease"))).toBe(true);
+  state.lease();
+  await expect.poll(() => state.posts.some(p => p.path.endsWith("/stream/start"))).toBe(true);
+  state.start();
+  await expect(page.getByTestId("stream-quality-overlay")).toContainText("Перегрузка декодера");
+  await expect.poll(() => probe.step, { timeout: 7500 }).toBe(1);
+  probe.viewers = 2;
+  await expect.poll(() => probe.step, { timeout: 8500 }).toBe(0);
+  expect(state.posts.filter(p => p.path.endsWith("/stream/quality")).map(p => p.body.raster_step)).toEqual([1, 0]);
+  expect(state.posts.filter(p => p.path.endsWith("/stream/start"))).toHaveLength(1);
 });

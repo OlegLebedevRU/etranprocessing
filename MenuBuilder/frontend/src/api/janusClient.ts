@@ -18,6 +18,13 @@ interface PendingTx {
 }
 
 export interface VideoReceiveStats {
+  id?: string;
+  framesDropped?: number;
+  totalDecodeTime?: number;
+  jitterBufferDelay?: number;
+  jitterBufferEmittedCount?: number;
+  totalProcessingDelay?: number;
+  decoderImplementation?: string;
   framesDecoded: number;
   framesReceived?: number;
   timestamp: number;
@@ -39,6 +46,19 @@ export interface VideoReceiveStats {
 export class JanusStreamingClient {
   private wsUrl?: string;
   private started = false;
+  private mountpoint?: number;
+
+  // Only for a local decoder adjustment. Unknown audience is never exclusive.
+  async singleViewer(): Promise<boolean> {
+    const id = this.mountpoint;
+    if (!id || !this.pc || this.pc.connectionState !== "connected" || this.isDestroyed) return false;
+    const result = await this.sendTransaction({
+      janus: "message", session_id: this.sessionId, handle_id: this.handleId,
+      body: { request: "info", id },
+    }, 2000).catch(() => null);
+    const info = result?.plugindata?.data?.info;
+    return !this.isDestroyed && this.pc?.connectionState === "connected" && info?.id === id && info.viewers === 1;
+  }
   private iceServers: RTCIceServer[];
   private onRemoteTrack: (stream: MediaStream) => void;
   private onStatusChange?: (status: string) => void;
@@ -320,6 +340,7 @@ export class JanusStreamingClient {
     };
 
     // 4. Request "watch" mountpoint
+    this.mountpoint = mountpointId;
     const watchBody: Record<string, any> = {
       request: "watch",
       id: mountpointId,
@@ -335,29 +356,9 @@ export class JanusStreamingClient {
     });
   }
 
-  private sample?: {
-    pc: RTCPeerConnection;
-    until: number;
-    result: Promise<VideoReceiveStats | null>;
-  };
-
   public async getVideoReceiveStats(): Promise<VideoReceiveStats | null> {
     const pc = this.pc;
     if (!pc || this.isDestroyed) return null;
-    const now = performance.now();
-    if (this.sample?.pc !== pc || this.sample.until <= now) {
-      const sample = { pc, until: Infinity, result: this.collectVideoStats(pc) };
-      this.sample = sample;
-      try {
-        return await sample.result;
-      } finally {
-        sample.until = performance.now() + 100;
-      }
-    }
-    return this.sample.result;
-  }
-
-  private async collectVideoStats(pc: RTCPeerConnection): Promise<VideoReceiveStats | null> {
     const reports = await pc.getStats();
     if (this.pc !== pc || this.isDestroyed) return null;
     let video: VideoReceiveStats | null = null;
@@ -381,7 +382,10 @@ export class JanusStreamingClient {
         const source = this.pc?.getReceivers().filter(receiver => receiver.track.kind === "video")
           .flatMap(receiver => receiver.getSynchronizationSources?.() ?? [])
           .find(source => source.source === inbound.ssrc);
-        video = { framesDecoded: inbound.framesDecoded ?? 0, framesReceived: inbound.framesReceived, timestamp: inbound.timestamp,
+        video = { id: inbound.id, framesDropped: inbound.framesDropped, totalDecodeTime: inbound.totalDecodeTime,
+          jitterBufferDelay: inbound.jitterBufferDelay, jitterBufferEmittedCount: inbound.jitterBufferEmittedCount,
+          totalProcessingDelay: inbound.totalProcessingDelay, decoderImplementation: inbound.decoderImplementation,
+          framesDecoded: inbound.framesDecoded ?? 0, framesReceived: inbound.framesReceived, timestamp: inbound.timestamp,
           packetsLost: inbound.packetsLost, packetsReceived: inbound.packetsReceived,
           nackCount: inbound.nackCount, pliCount: inbound.pliCount, firCount: inbound.firCount,
           freezeCount: inbound.freezeCount, totalFreezesDuration: inbound.totalFreezesDuration,
@@ -398,7 +402,6 @@ export class JanusStreamingClient {
   }
 
   private dispose(status: "stopped" | "disconnected"): void {
-    this.sample = undefined;
     if (this.isDestroyed) return;
     this.isDestroyed = true;
     this.cancelOpening?.();

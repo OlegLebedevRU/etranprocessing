@@ -299,7 +299,7 @@ export function CameraSettings({ device, org, operator, viewing, freshFrames = f
             <label>Кодек подключения <Select<CodecPolicy> aria-label="Кодек общего потока" value={codecPolicy} onChange={onCodecPolicy} disabled={!operator || viewing || busy}
               style={{ width: "100%" }} options={[{ value: "auto", label: "Auto · H.265 первым" }, { value: "h265", label: "H.265" }, { value: "h264", label: "H.264" }]} /></label>
             <Tooltip title={!adaptationAvailable ? "Доступно инициатору активной трансляции" : "Меняет битрейт, сохраняя выбранный размер"}>
-              <Space><Switch size="small" aria-label="Автоадаптация по приёму" checked={adaptiveQuality} disabled={!adaptationAvailable} onChange={onAdaptiveQuality} /><span>Автобитрейт</span></Space>
+              <Space><Switch size="small" aria-label="Автоадаптация по приёму" checked={adaptiveQuality} disabled={!adaptationAvailable} onChange={onAdaptiveQuality} /><span title="Учитывает сеть и нагрузку декодера, если камера поддерживает временное изменение качества">Автокачество</span></Space>
             </Tooltip>
             <Typography.Text type="secondary">Фактически: {cameraObservedFormat(snapshot, camera, now)}</Typography.Text>
           </Space>

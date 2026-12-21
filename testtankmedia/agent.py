@@ -42,7 +42,15 @@ def tls(directory: Path):
 
 
 class Agent:
-    def __init__(self, index: int, sn: str, host: str, arm: bool, mode: str = "camera"):
+    def __init__(
+        self,
+        index: int,
+        sn: str,
+        host: str,
+        arm: bool,
+        mode: str = "camera",
+        camera_profile: str = "default",
+    ):
         self.index = index
         self.host = host
         self.sn = sn
@@ -55,13 +63,14 @@ class Agent:
         self.local: Loopback | None = None
         self.frames = {}
         if mode != "screen":
-            self.frames["camera"] = read_clip(ROOT / f"cam{index}.h264")
+            prefix = "cam-low" if camera_profile == "low" else "cam"
+            self.frames["camera"] = read_clip(ROOT / f"{prefix}{index}.h264")
         if mode != "camera":
             for profile in DISPLAY_PROFILES:
                 prefix = "screen-low" if profile == "low" else "screen"
                 self.frames[profile] = read_clip(ROOT / f"{prefix}{index}.h264")
         self.ctx = tls(ROOT / "identity" / sn)
-        self.camera = Camera(index, sn)
+        self.camera = Camera(index, sn, camera_profile)
         self.streams: dict[str, asyncio.Task] = {}
         self.client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id=sn, protocol=mqtt.MQTTv5)
         self.client.max_queued_messages_set(32)
@@ -125,7 +134,7 @@ class Agent:
         corr = str(uuid4())
         self.publish(
             "evt",
-            gauge(self.index, number, self.camera.boot),
+            gauge(self.index, number, self.camera.boot, self.camera.profile),
             corr=corr.encode(),
             headers=[
                 ("dev_event_id", str(number)),
@@ -331,11 +340,14 @@ async def main():
     parser.add_argument("--seconds", type=int, default=10)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
+    parser.add_argument("--camera-profile", choices=("default", "low"), default="default")
     args = parser.parse_args()
     require(5 <= args.seconds <= 3600)
     sn = (ROOT / "inventory").read_text().splitlines()[args.index - 1]
     require(sn.isalnum() and sn.isascii())
-    agent = Agent(args.index, sn, os.environ["CAMERA_HOST"], args.arm, args.mode)
+    agent = Agent(
+        args.index, sn, os.environ["CAMERA_HOST"], args.arm, args.mode, args.camera_profile
+    )
     if args.offline:
         agent.log("loaded", frames={k: len(v) for k, v in agent.frames.items()})
         return

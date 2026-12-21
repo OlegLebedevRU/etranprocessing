@@ -17,7 +17,7 @@ SEGMENTS = [
 ]
 
 
-def build(index: int, digits: str, profile: str | None = None) -> None:
+def build(index: int, digits: str, profile: str | None = None, *, low_camera: bool = False) -> None:
     screen = profile is not None
     prefix = "screen" if screen else "cam"
     fps = SCREEN_FPS if screen else FPS
@@ -43,6 +43,9 @@ def build(index: int, digits: str, profile: str | None = None) -> None:
     for s in digits:
         x, y, w, h = SEGMENTS[int(s)]
         filters.append(f"drawbox={72 + x}:{72 + y}:{w}:{h}:white:t=fill")
+    if low_camera:
+        prefix = "cam-low"
+        filters.append("scale=960:540")
     if profile == "low":
         prefix = "screen-low"
         track = DISPLAY_PROFILES[profile]
@@ -79,7 +82,7 @@ def build(index: int, digits: str, profile: str | None = None) -> None:
             "-g",
             str(fps),
             "-b:v",
-            "2300k",
+            "750k" if low_camera else "2300k",
             "-maxrate",
             "2800k",
             "-bufsize",
@@ -97,5 +100,6 @@ def build(index: int, digits: str, profile: str | None = None) -> None:
 if __name__ == "__main__":
     for number, segments in enumerate(("12", "01643", "01623"), 1):
         build(number, segments)
+        build(number, segments, low_camera=True)
         for profile in DISPLAY_PROFILES:
             build(number, segments, profile)

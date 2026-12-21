@@ -64,7 +64,10 @@ def digest(value):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def observation():
+CAMERA_TRACKS = {"default": TRACK, "low": dict(TRACK, width=960, height=540)}
+
+
+def observation(profile="default"):
     caps = dict(
         camera_contract_revisions=[CAM],
         camera_cadence_revisions=[CAD],
@@ -79,12 +82,12 @@ def observation():
         cadence_revision=CAD,
         source_id=SOURCE,
         geometry_generation=1,
-        actual_track=TRACK,
+        actual_track=CAMERA_TRACKS[profile],
         capabilities=caps,
     )
 
 
-def gauge(index: int, event: int, boot: str):
+def gauge(index: int, event: int, boot: str, profile="default"):
     candidate = dict(
         candidate_id="native-port2",
         mac=mac(index),
@@ -126,7 +129,7 @@ def gauge(index: int, event: int, boot: str):
         operation_id=None,
         observed_at=None,
         cameras=[camera],
-        media_observations=[observation()],
+        media_observations=[observation(profile)],
     )
     return {"101": event, "102": now_iso(), "200": 84, "300": [{"450": snapshot}]}
 
@@ -164,7 +167,8 @@ def presence(index, stream, online=True):
 
 
 class Camera:
-    def __init__(self, index: int, sn: str):
+    def __init__(self, index: int, sn: str, profile="default"):
+        self.profile = profile
         self.sn = sn
         self.index = index
         self.boot = uid()
@@ -247,7 +251,7 @@ class Camera:
                 source_id=SOURCE,
                 geometry_generation=1,
                 profile_id=d["profile_id"],
-                tracks=[TRACK],
+                tracks=[CAMERA_TRACKS[self.profile]],
                 contract_version=3,
             )
         )

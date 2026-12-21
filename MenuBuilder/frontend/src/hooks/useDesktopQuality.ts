@@ -2,7 +2,8 @@ import { onChange, onQuality } from "../utils/portalChanges";
 import { useEffect, useState } from "react";
 import { getRuntimeQuality, setRuntimeQuality } from "../api/video";
 import type { RuntimeQuality } from "../api/video";
-import type { VideoReceiveStats } from "../api/janusClient";
+import type { Observation, VideoReceiveMonitor } from "../utils/videoReceive";
+import { DecoderQuality } from "../utils/decoderQuality";
 import { DesktopQualityPolicy } from "../utils/desktopQuality";
 
 export interface DesktopQualitySession {
@@ -20,7 +21,7 @@ export function qualityReadDue(age: number, hinted: boolean, afterCommand: boole
 }
 
 export function useDesktopQuality(session: DesktopQualitySession | null,
-  readStats: () => Promise<VideoReceiveStats | null>) {
+  monitor: VideoReceiveMonitor, singleViewer: () => Promise<boolean>) {
   const [quality, setQuality] = useState<RuntimeQuality | null>(null);
   const device = session?.device, lease = session?.lease, stream = session?.stream,
     publisher = session?.publisher, writerKey = session?.writerKey;
@@ -29,7 +30,8 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
     if (device === undefined || !stream) return;
     const abort = new AbortController();
     const policy = new DesktopQualityPolicy();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const decoder = new DecoderQuality();
+    let busy = false;
     let writer = !!publisher && !!lease && !!writerKey;
     let cached: RuntimeQuality | undefined, readAt = 0, revision = 0, observed = -1;
     let readAfterCommand = false;
@@ -40,17 +42,22 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
       if (id !== device || epoch !== stream || at <= latest) return;
       latest = at;
       misses = 0;
-      cached = value;
+      // Push omits the native report. Capabilities are valid only within its acknowledged generation.
+      cached = value.quality_revision && value.generation === cached?.generation
+        ? { ...value, report: value.report ?? cached?.report } : value;
       observed = revision;
       readAt = performance.now();
       readRetryAt = 0;
       setQuality(value);
     });
-    const tick = async () => {
+    const tick = async (sample: Observation) => {
+      if (busy || abort.signal.aborted) return;
+      busy = true;
       try {
         const age = performance.now() - readAt;
         if (performance.now() < readRetryAt) return;
-        if (!cached || qualityReadDue(age, observed !== revision, readAfterCommand, misses)) {
+        // Recheck a reduced stream promptly even if the notification channel went silent.
+        if (!cached || qualityReadDue(age, observed !== revision || decoder.reduced, readAfterCommand, misses)) {
           const before = revision;
           readRetryAt = performance.now() + 5000;
           const start = latest;
@@ -65,9 +72,11 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
           readRetryAt = 0;
           readAfterCommand = false;
         }
-        const value = cached;
-        if (abort.signal.aborted || !value) return;
-        if (writer) {
+        const current = cached;
+        if (abort.signal.aborted || !current) return;
+        const now = performance.now();
+        const value = { ...current, report_age_ms: (current.report_age_ms ?? Infinity) + now - readAt };
+        if (writer && value.report_age_ms < 3000 && value.status !== "unconfirmed") {
           // A camera starts read-only. The original initiator explicitly grants
           // source adaptation using the same quality command and native target;
           // no new handshake or mutation is implied by START-only admission.
@@ -78,11 +87,14 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
               writerKey!, abort.signal, undefined, value.quality_revision);
             return;
           }
-          const stats = value.available ? await readStats() : null;
-          if (abort.signal.aborted || value !== cached) return;
-          const target = policy.observeTarget(value, stats, performance.now());
-          if (target !== null) { readAfterCommand = true; await setRuntimeQuality(device, lease!, stream, target.kbps,
-            writerKey!, abort.signal, target.rasterStep, value.quality_revision); }
+          const network = policy.observeTarget(value, sample.stats, now, decoder.reduced);
+          const target = network ?? await decoder.decide(value, sample, now, singleViewer);
+          if (!target || abort.signal.aborted || cached !== current
+            || value.report_age_ms + performance.now() - now >= 3000) return;
+          readAfterCommand = true;
+          await setRuntimeQuality(device, lease!, stream, target.kbps, writerKey!, abort.signal,
+            target.rasterStep, value.quality_revision, target.scale);
+          if (!network) decoder.accepted(value, now);
         }
       } catch (error) {
         const status = (error as { response?: { status?: number } })?.response?.status;
@@ -90,11 +102,11 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
         if (status === 403 || status === 409) writer = false;
         if (status === 404) abort.abort(); // Older server: ordinary streaming continues.
       } finally {
-        if (!abort.signal.aborted) timer = setTimeout(() => void tick(), 1000);
+        busy = false;
       }
     };
-    void tick();
-    return () => { off(); unsubscribe(); abort.abort(); clearTimeout(timer); };
-  }, [device, lease, stream, publisher, writerKey, readStats]);
+    const detach = monitor.subscribe(sample => void tick(sample));
+    return () => { detach(); off(); unsubscribe(); abort.abort(); };
+  }, [device, lease, stream, publisher, writerKey, monitor, singleViewer]);
   return quality;
 }

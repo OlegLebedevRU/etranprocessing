@@ -63,8 +63,9 @@ def test_topics():
     a.camera.receive.assert_not_called()
 
 
-def test_access():
-    a = ctl.Camera(1, "test")
+@pytest.mark.parametrize("profile", ["low", "default"])
+def test_access(profile):
+    a = ctl.Camera(1, "test", profile)
     wake = dict(
         type="camera_enrollment_wake_v1",
         sn=a.sn,
@@ -73,7 +74,10 @@ def test_access():
         issuer_epoch=ctl.uid(),
     )
     corr = wake["command_id"].encode()
-    camera = ctl.gauge(1, 0, a.boot)["300"][0]["450"]["cameras"][0]
+    snapshot = ctl.gauge(1, 0, a.boot, profile)["300"][0]["450"]
+    camera = snapshot["cameras"][0]
+    track = snapshot["media_observations"][0]["actual_track"]
+    assert track["width"] == (960 if profile == "low" else 1920)
     assert camera["enrollment_wake_v1"] == a.boot
     for bad in (dict(boot_id=ctl.uid()), dict(sn="other"), dict(extra=True)):
         with pytest.raises(ValueError):
@@ -91,7 +95,7 @@ def test_access():
         source_id=ctl.SOURCE,
         geometry_generation=1,
         profile_id="default",
-        tracks=[ctl.TRACK],
+        tracks=[track],
     )
     b = dict(
         boot_id=a.boot,
