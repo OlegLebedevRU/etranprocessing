@@ -161,6 +161,18 @@ class Desktop:
                     self.stop()
                 else:
                     require(deadline >= self.deadline)
+                    if m.get("receipt") is True:
+                        response = dict(
+                            v=1,
+                            type="ack",
+                            sn=self.sn,
+                            lease_id=lease,
+                            stream_instance_id=stream,
+                            command_id=key,
+                            result="renewed",
+                            code="media_channels_v1",
+                            applied_deadline_ms=m["lease_expires_at_ms"],
+                        )
             self.high_water = issued
             self.deadline = deadline
         if len(self.receipts) >= 32:

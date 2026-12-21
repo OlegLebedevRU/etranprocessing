@@ -226,7 +226,10 @@ def test_desktop_contract(monkeypatch):
         command("stream_stop", **(common | {"lease_id": ctl.uid()}))
     with pytest.raises(ValueError):
         command("mouse_click", **common)
-    command("lease_renew", **common, lease_expires_at_ms=180000)
+    assert command("lease_renew", **common, lease_expires_at_ms=180000) is None
+    receipt = command("lease_renew", **common, lease_expires_at_ms=190000, receipt=True)
+    assert receipt and receipt["result"] == "renewed" and receipt["applied_deadline_ms"] == 190000
+    assert receipt["lease_id"] == common["lease_id"] and receipt["code"] == "media_channels_v1"
     desk.expire(60501)
     assert desk.active
     command("stream_stop", **common)
