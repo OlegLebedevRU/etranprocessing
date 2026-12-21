@@ -22,12 +22,12 @@ async function cameraPortal(page: Page, options: { ircut?: boolean; startGate?: 
       id, op: "data", data: JSON.stringify({ type: "invalidate" }),
     })));
   }));
+  await page.routeWebSocket("**/janus-ws", socket => socket.onMessage(raw => {
+    const message = JSON.parse(String(raw));
+    socket.send(JSON.stringify({ janus: "success", transaction: message.transaction,
+      data: { id: message.janus === "create" ? 1 : 2 } }));
+  }));
   if (options.playing) {
-    await page.routeWebSocket("**/fixture-janus", socket => socket.onMessage(raw => {
-      const message = JSON.parse(String(raw));
-      socket.send(JSON.stringify({ janus: "success", transaction: message.transaction,
-        data: { id: message.janus === "create" ? 1 : 2 } }));
-    }));
     await page.addInitScript(() => {
       const callbacks = new Map<number, VideoFrameRequestCallback>();
       let next = 0;
@@ -93,7 +93,7 @@ async function cameraPortal(page: Page, options: { ircut?: boolean; startGate?: 
     if (path.endsWith("/control/status")) data = { agent: { online: !options.offline }, lease: { active: !!options.busy } };
     if (path.endsWith("/control/lease") && request.method() === "POST") data = { lease_id: "11111111-1111-4111-8111-111111111111", keepalive_sec: 10 };
     if (path.endsWith("/stream/start") && options.rejectStart) { await route.fulfill({ status: 422, json: { detail: { code: "camera_h265_unsupported", message: "H.265 недоступен для выбранного источника" } } }); return; }
-    if (path.endsWith("/stream/start") && options.playing) { await options.startGate?.(); data = { stream_instance_id: "fixture-stream", state: "running", media: { janus_ws: "/fixture-janus", mountpoint_id: 1 } }; }
+    if (path.endsWith("/stream/start") && options.playing) { await options.startGate?.(); data = { stream_instance_id: "fixture-stream", state: "running", media: { janus_ws: "/janus-ws", mountpoint_id: 1 } }; }
     if (path.endsWith("/stream/state") && options.stateRead) {
       const status = options.stateRead();
       if (status !== 200) { await route.fulfill({ status, json: { detail: "fixture_state_error" } }); return; }

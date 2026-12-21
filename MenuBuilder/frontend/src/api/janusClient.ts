@@ -1,7 +1,10 @@
-export interface JanusClientOptions {
+interface JanusTarget {
   wsUrl: string;
   mountpointId: number;
   pin?: string;
+}
+
+export interface JanusClientOptions {
   iceServers?: RTCIceServer[];
   onRemoteTrack: (stream: MediaStream) => void;
   onStatusChange?: (status: string) => void;
@@ -34,9 +37,8 @@ export interface VideoReceiveStats {
 }
 
 export class JanusStreamingClient {
-  private wsUrl: string;
-  private mountpointId: number;
-  private pin?: string;
+  private wsUrl?: string;
+  private started = false;
   private iceServers: RTCIceServer[];
   private onRemoteTrack: (stream: MediaStream) => void;
   private onStatusChange?: (status: string) => void;
@@ -52,9 +54,6 @@ export class JanusStreamingClient {
   private cancelOpening?: () => void;
 
   constructor(options: JanusClientOptions) {
-    this.wsUrl = options.wsUrl;
-    this.mountpointId = options.mountpointId;
-    this.pin = options.pin;
     this.iceServers = [{ urls: "stun:stun.cloudflare.com:3478" }, ...(options.iceServers ?? [])];
     this.onRemoteTrack = options.onRemoteTrack;
     this.onStatusChange = options.onStatusChange;
@@ -164,7 +163,19 @@ export class JanusStreamingClient {
     }
   }
 
-  private openSocket(): Promise<void> {
+  // Open transport only. Authorization, PIN and create belong to start().
+  public prepare(wsUrl: string): Promise<void> {
+    if (this.isDestroyed) return Promise.reject(new DOMException("Открытие плеера отменено", "AbortError"));
+    if (this.started || this.cancelOpening) return Promise.reject(new Error("Janus client already in use"));
+    if (this.ws?.readyState === WebSocket.OPEN && this.wsUrl === wsUrl) return Promise.resolve();
+    if (this.ws) {
+      this.ws.onclose = this.ws.onmessage = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    this.wsUrl = wsUrl;
+    const budgets = [1500, 2000, 4000];
+    const began = performance.now();
     return new Promise((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout>;
       let attempts = 0;
@@ -177,7 +188,7 @@ export class JanusStreamingClient {
         attempts++;
         let ws: WebSocket;
         try {
-          ws = new WebSocket(this.wsUrl, "janus-protocol");
+          ws = new WebSocket(wsUrl, "janus-protocol");
         } catch (error) {
           this.cancelOpening = undefined;
           reject(error);
@@ -190,23 +201,27 @@ export class JanusStreamingClient {
           ws.onopen = ws.onclose = ws.onerror = null;
           ws.close();
           this.ws = null;
-          if (attempts === 1) {
+          if (attempts < budgets.length) {
             timer = setTimeout(connect, delay);
           } else {
             this.cancelOpening = undefined;
-            reject(new Error("Медиасервер Janus не подтвердил WebSocket-соединение после двух попыток"));
+            reject(new Error("Медиасервер Janus не подтвердил WebSocket-соединение после трёх попыток"));
           }
         };
-        // Retry only before Janus create. Allow slow links the full second attempt.
-        timer = setTimeout(() => failed(0), attempts === 1 ? 1500 : 6000);
-        ws.onerror = ws.onclose = () => failed(500);
+        // Never replay create or watch. Spread retries across concurrent tabs.
+        timer = setTimeout(() => failed(0), budgets[attempts - 1]);
+        ws.onerror = ws.onclose = () => failed(200 + Math.random() * 300);
         ws.onopen = () => {
           if (this.ws !== ws) return;
           clearTimeout(timer);
           this.cancelOpening = undefined;
+          performance.clearMeasures("l4media.janus.open");
+          performance.measure("l4media.janus.open", { start: began, detail: { attempts } });
           ws.onerror = null;
           ws.onclose = () => {
-            if (this.ws === ws) this.dispose("disconnected");
+            if (this.ws !== ws) return;
+            if (this.started) this.dispose("disconnected");
+            else this.ws = null; // An idle socket can close during camera admission.
           };
           ws.onmessage = (event) => {
             try {
@@ -230,12 +245,14 @@ export class JanusStreamingClient {
     });
   }
 
-  public async start(): Promise<void> {
-    this.isDestroyed = false;
+  public async start({ wsUrl, mountpointId, pin }: JanusTarget): Promise<void> {
     this.onStatusChange?.("connecting");
-    await this.openSocket();
+    await this.prepare(wsUrl);
+    if (this.started) throw new Error("Janus client already in use");
     if (this.isDestroyed) throw new DOMException("Открытие плеера отменено", "AbortError");
 
+    if (this.ws?.readyState !== WebSocket.OPEN) throw new Error("Соединение с Janus закрыто");
+    this.started = true;
     // 1. Create Session
     const createResp = await this.sendTransaction({ janus: "create" });
     if (this.isDestroyed) throw new DOMException("Открытие плеера отменено", "AbortError");
@@ -305,10 +322,10 @@ export class JanusStreamingClient {
     // 4. Request "watch" mountpoint
     const watchBody: Record<string, any> = {
       request: "watch",
-      id: this.mountpointId,
+      id: mountpointId,
     };
-    if (this.pin) {
-      watchBody.pin = this.pin;
+    if (pin) {
+      watchBody.pin = pin;
     }
     await this.sendTransaction({
       janus: "message",

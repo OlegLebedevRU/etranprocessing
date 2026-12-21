@@ -30,6 +30,7 @@ import {
   getDeviceInventory,
   getVideoWatchSnapshot,
   getJanusWsUrl,
+  type VideoSessionResponse,
   keepaliveControlLease,
   releaseControlLease,
   startDeviceStream,
@@ -56,6 +57,10 @@ import { CameraAttempt } from "../utils/cameraAttempt";
 import { admitCamera, readCameraForStart } from "../utils/cameraAdmission";
 import { browserVideoCodecs } from "../utils/browserVideoCodecs";
 import { isVideoSessionConflict, videoErrorMessage } from "../utils/videoErrors";
+
+function janusTarget(media: Pick<VideoSessionResponse, "janus_ws" | "mountpoint_id" | "pin">) {
+  return { wsUrl: getJanusWsUrl(media.janus_ws), mountpointId: media.mountpoint_id, pin: media.pin };
+}
 
 const { Text } = Typography;
 
@@ -308,6 +313,20 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   // Хук удалённого управления (мышь/клавиатура)
   const lastFrameGrowthTimeRef = useRef<number>(Date.now());
 
+  const clearPlayer = useCallback(() => {
+    const client = janusClientRef.current;
+    janusClientRef.current = null;
+    void client?.stop();
+    if (statsTimerRef.current) clearInterval(statsTimerRef.current);
+    statsTimerRef.current = null;
+    prevFramesRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setIsSessionActive(false);
+    setActiveStream(null);
+    setActiveLeaseId(null);
+    leaseRef.current = null;
+  }, []);
+
   // Координатор сессии управляет generation/эпохами, keepalive и событиями терминала
   const coordinatorRef = useRef<SessionLifecycleCoordinator>(
     new SessionLifecycleCoordinator({
@@ -326,41 +345,13 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         message.warning(`Трансляция остановлена терминалом: ${reason || "остановлена"}`);
         setStatusText(`Остановлена (${reason || "терминал"})`);
         setStreamStage(details?.code === "failed" ? "failed" : "idle");
-        setIsSessionActive(false);
-        setActiveStream(null);
-        setActiveLeaseId(null);
-        leaseRef.current = null;
-        if (videoRef.current) {
-          videoRef.current.srcObject = null;
-        }
-        if (janusClientRef.current) {
-          void janusClientRef.current.stop();
-          janusClientRef.current = null;
-        }
-        if (statsTimerRef.current) {
-          clearInterval(statsTimerRef.current);
-          statsTimerRef.current = null;
-        }
+        clearPlayer();
       },
       onLeaseLost: (statusCode, msg) => {
         message.error(`Аренда видеопотока завершена (${statusCode}): ${msg}. Сессия остановлена.`);
         setStatusText(`Сессия завершена (${statusCode})`);
         setStreamStage("failed");
-        setIsSessionActive(false);
-        setActiveStream(null);
-        setActiveLeaseId(null);
-        leaseRef.current = null;
-        if (videoRef.current) {
-          videoRef.current.srcObject = null;
-        }
-        if (janusClientRef.current) {
-          void janusClientRef.current.stop();
-          janusClientRef.current = null;
-        }
-        if (statsTimerRef.current) {
-          clearInterval(statsTimerRef.current);
-          statsTimerRef.current = null;
-        }
+        clearPlayer();
       },
     })
   );
@@ -415,31 +406,10 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       await releasePublisher(pendingLease.deviceId, pendingLease.id);
     }
 
-    if (statsTimerRef.current) {
-      clearInterval(statsTimerRef.current);
-      statsTimerRef.current = null;
-    }
-    prevFramesRef.current = null;
-
-    if (janusClientRef.current) {
-      try {
-        await janusClientRef.current.stop();
-      } catch (err) {
-        console.error("Error stopping Janus client:", err);
-      }
-      janusClientRef.current = null;
-    }
-
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-
-    setActiveLeaseId(null);
-
-    setIsSessionActive(false);
+    clearPlayer();
     setStatusText("Не запущена");
     setStreamStage("idle");
-  }, []);
+  }, [clearPlayer]);
 
   const stopSessionRef = useRef(stopSession);
   stopSessionRef.current = stopSession;
@@ -713,18 +683,46 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     video.play().catch(() => {});
   }, []);
 
+  const createPlayer = useCallback((startedAt: number, role: "publisher" | "viewer", signal?: AbortSignal) => {
+    const current = () => janusClientRef.current === client && !signal?.aborted;
+    const client = new JanusStreamingClient({
+      onRemoteTrack: stream => {
+        if (current()) attachVideo(stream, startedAt, role);
+      },
+      onStatusChange: status => {
+        if (!current()) return;
+        if (status === "connecting") setStatusText("Соединение с медиасервером...");
+        if (status === "streaming" || status === "webrtcup") {
+          setStatusText("Ожидание изображения");
+          setStreamStage("running");
+          setIsSessionActive(true);
+        }
+      },
+      onError: err => {
+        if (!current()) return;
+        const text = typeof err === "string" ? err : err.message;
+        message.error(text);
+        setStatusText(`Ошибка медиасервера: ${text}`);
+      },
+    });
+    return client;
+  }, [attachVideo]);
+
   // Подключение зрителя (Viewer)
   const handleViewerConnect = useCallback(
     async (deviceId: number) => {
+      if (janusClientRef.current || coordinatorRef.current.session) return;
       terminalFailureRef.current = false;
       setBannerError(null);
       setRefusalNotice(null);
       setStreamStage("starting");
       setStatusText("Запрос аренды для просмотра...");
 
+      const client = createPlayer(performance.now(), "viewer");
+      janusClientRef.current = client;
       try {
-        const startedAt = performance.now();
         const sessionData = await createVideoSession(deviceId, 3);
+        if (janusClientRef.current !== client) return;
         if (!sessionData.stream_instance_id) throw new Error("Publisher epoch unavailable");
         coordinatorRef.current.startSession({
           deviceId,
@@ -734,40 +732,13 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         });
         setActiveStream({ stream_instance_id: sessionData.stream_instance_id, descriptor: sessionData.descriptor });
 
-        setStatusText("Подключение к медиапотоку...");
-        const wsUrl = getJanusWsUrl(sessionData.janus_ws);
-
-        const client = new JanusStreamingClient({
-          wsUrl,
-          mountpointId: sessionData.mountpoint_id,
-          pin: sessionData.pin,
-          onRemoteTrack: (stream) => {
-            if (janusClientRef.current === client) attachVideo(stream, startedAt, "viewer");
-          },
-          onStatusChange: (status) => {
-            if (status === "connecting") {
-              setStatusText("Соединение с медиасервером...");
-            } else if (status === "streaming" || status === "webrtcup") {
-              setStatusText("Ожидание изображения");
-              setStreamStage("running");
-              setIsSessionActive(true);
-            }
-          },
-          onError: (err) => {
-            const errMsg = typeof err === "string" ? err : err.message;
-            message.error(errMsg);
-            setStatusText(`Ошибка медиасервера: ${errMsg}`);
-          },
-        });
-
-        janusClientRef.current = client;
-        await client.start();
+        await client.start(janusTarget(sessionData));
         if (janusClientRef.current !== client) return;
         setIsSessionActive(true);
         setStreamStage("running");
         setStatusText("Ожидание изображения");
       } catch (err: any) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (janusClientRef.current !== client || (err instanceof DOMException && err.name === "AbortError")) return;
         const formatted = formatVideoError(err);
         setBannerError({ code: "viewer_connect_failed", message: formatted.message });
         message.error(formatted.message);
@@ -777,7 +748,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         setStatusText(formatted.message);
       }
     },
-    [attachVideo, stopSession]
+    [createPlayer, stopSession]
   );
 
   // Запуск трансляции оператором
@@ -794,7 +765,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     setBannerError(null);
     setRefusalNotice(null);
     setStreamStage("starting");
-    setStatusText("Проверка камеры…");
+    setStatusText(cameraOnly ? "Проверка камеры…" : "Подключение к медиасерверу…");
     const startedAt = performance.now();
     const attempt = new CameraAttempt(cameraOnly ? 120000 : null);
     startAttemptRef.current = attempt;
@@ -802,10 +773,21 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     const deviceId = selectedDevice.device_id;
     let unregisteredLease: string | undefined;
     let admissionTicket: string | undefined;
+    const client = createPlayer(startedAt, "publisher", attempt.signal);
+    janusClientRef.current = client;
+    const cancelOpening = () => void client.stop();
+    attempt.signal.addEventListener("abort", cancelOpening, { once: true });
 
     try {
+      // Resolve the browser path before acquiring a lease or starting a metered source.
+      const wsUrl = getJanusWsUrl("/janus-ws");
+      const [, observation] = await Promise.all([
+        client.prepare(wsUrl),
+        cameraOnly ? readCameraForStart(deviceId, attempt) : undefined,
+      ]);
+      attempt.check();
       if (cameraOnly) {
-        const observation = await readCameraForStart(deviceId, attempt);
+        if (!observation) throw new Error("Нет сведений о камере");
         const camera = observation.snapshot?.cameras.find(c => c.camera_id === "cam:ip000001");
         const candidates = camera?.discovery?.candidates.filter(c => c.port_verified && c.auth === "verified") ?? [];
         if (!camera?.discovery || candidates.length !== 1) throw new Error("Выберите одну подтверждённую камеру на port-2 и обновите сведения");
@@ -816,6 +798,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           browser_codecs: browserVideoCodecs(),
         }, attempt, setStatusText);
         admissionTicket = ready.ticket;
+        await client.prepare(wsUrl);
       }
       attempt.check();
       setStatusText("Запуск видео…");
@@ -829,10 +812,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       leaseRef.current = { id: leaseRes.lease_id, deviceId: selectedDevice.device_id };
       unregisteredLease = undefined; // stopSession owns cleanup from this point.
 
-      // 2. Route-before-Start: подготовка медиаканала (ingress и Janus mountpoint) ДО запуска FFmpeg
-      setStatusText("Подготовка медиаканала (маршрутизация)...");
-
-      // 3. Определение режима и запуск видеопотока на терминале
+      // The server prepares ingress and the mountpoint before sending START.
       const colonIdx = source.indexOf(":");
       const mode = colonIdx !== -1 ? source.slice(0, colonIdx) : "desktop";
       const source_id = colonIdx !== -1 ? source.slice(colonIdx + 1) : "0";
@@ -861,37 +841,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         ...renewalSchedule(leaseRes.keepalive_sec, longLease ? channel : undefined, deviceId),
       });
 
-      // 4. Подключение WebRTC-клиента Janus
-      setStatusText("Подключение к медиасерверу...");
-      const wsUrl = getJanusWsUrl(sessionData.janus_ws);
-
-      const client = new JanusStreamingClient({
-        wsUrl,
-        mountpointId: sessionData.mountpoint_id,
-        pin: sessionData.pin,
-        onRemoteTrack: (stream) => {
-          if (!attempt.signal.aborted && janusClientRef.current === client) attachVideo(stream, startedAt, "publisher");
-        },
-        onStatusChange: (status) => {
-          if (attempt.signal.aborted) return;
-          if (status === "connecting") {
-            setStatusText("Соединение с медиасервером...");
-          } else if (status === "streaming" || status === "webrtcup") {
-            setStatusText("Ожидание изображения");
-            setStreamStage("running");
-            setIsSessionActive(true);
-          }
-        },
-        onError: (err) => {
-          if (attempt.signal.aborted) return;
-          const errMsg = typeof err === "string" ? err : err.message;
-          message.error(errMsg);
-          setStatusText(`Ошибка медиасервера: ${errMsg}`);
-        },
-      });
-
-      janusClientRef.current = client;
-      await client.start();
+      await client.start(janusTarget(sessionData));
       attempt.check();
 
       // Успешный запуск
@@ -957,6 +907,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       setStreamStage("failed");
       setStatusText(formatted.message);
     } finally {
+      attempt.signal.removeEventListener("abort", cancelOpening);
       attempt.finish();
       if (startAttemptRef.current === attempt) startAttemptRef.current = null;
     }

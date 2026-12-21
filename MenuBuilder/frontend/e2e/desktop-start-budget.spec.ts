@@ -7,8 +7,10 @@ async function portal(page: Page) {
   let completeLease: (() => void) | undefined;
   let completeStart: (() => void) | undefined;
   let signaling = 0;
+  let openings = 0;
   await page.clock.install();
-  await page.routeWebSocket("**/fixture-janus", socket => {
+  await page.routeWebSocket("**/janus-ws", socket => {
+    openings++;
     socket.onMessage(raw => {
       const message = JSON.parse(String(raw));
       if (message.janus === "message") signaling++;
@@ -34,14 +36,15 @@ async function portal(page: Page) {
     }
     if (path.endsWith("/stream/start")) {
       await new Promise<void>(resolve => { completeStart = resolve; });
-      data = { stream_instance_id: "fixture-stream", state: "running", media: { janus_ws: "/fixture-janus", mountpoint_id: 1 } };
+      data = { stream_instance_id: "fixture-stream", state: "running", media: { janus_ws: "/janus-ws", mountpoint_id: 1 } };
     }
     await route.fulfill({ json: data });
   });
   await page.goto("/video?device_id=773");
   await expect(page.getByRole("button", { name: /Fixture display/ })).toBeEnabled();
   expect(posts).toHaveLength(0);
-  return { posts, lease: () => completeLease?.(), start: () => completeStart?.(), signaling: () => signaling };
+  expect(openings).toBe(0);
+  return { posts, openings: () => openings, lease: () => completeLease?.(), start: () => completeStart?.(), signaling: () => signaling };
 }
 
 for (const [leaseDelay, startDelay] of [[0, 35000], [9000, 115000]]) {
@@ -49,12 +52,15 @@ for (const [leaseDelay, startDelay] of [[0, 35000], [9000, 115000]]) {
     const state = await portal(page);
     await page.getByRole("button", { name: /Fixture display/ }).click();
     await expect.poll(() => state.posts.filter(p => p.path.endsWith("/control/lease")).length).toBe(1);
+    expect(state.openings()).toBe(1);
+    expect(state.signaling()).toBe(0);
     await page.clock.fastForward(leaseDelay);
     state.lease();
     await expect.poll(() => state.posts.filter(p => p.path.endsWith("/stream/start")).length).toBe(1);
     await page.clock.fastForward(startDelay);
     state.start();
     await expect.poll(state.signaling).toBe(1);
+    expect(state.openings()).toBe(1);
     expect(state.posts.filter(p => p.path.endsWith("/stream/stop") || p.path.endsWith("/control/release"))).toEqual([]);
     await expect(page.getByText("Время запуска истекло.", { exact: false })).toHaveCount(0);
   });
@@ -88,4 +94,19 @@ test("selecting a secondary display starts it once and hiding the tree preserves
   await expect(page.getByRole("tree")).toBeVisible();
   expect(state.posts.filter(p => p.path.endsWith("/stream/start"))).toHaveLength(1);
   expect(state.posts.filter(p => p.path.endsWith("/stream/stop"))).toHaveLength(0);
+});
+
+test("a failed Janus handshake never acquires a lease or starts a producer", async ({ page }) => {
+  const state = await portal(page);
+  await page.evaluate(() => {
+    window.WebSocket = new Proxy(window.WebSocket, {
+      construct(target, args) {
+        if (String(args[0]).endsWith("/janus-ws")) throw new Error("fixture unavailable");
+        return Reflect.construct(target, args);
+      },
+    });
+  });
+  await page.getByRole("button", { name: /Fixture display/ }).click();
+  await expect(page.getByText("fixture unavailable", { exact: false }).first()).toBeVisible();
+  expect(state.posts).toHaveLength(0);
 });

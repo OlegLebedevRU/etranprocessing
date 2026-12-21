@@ -24,19 +24,20 @@ describe("opening a Janus socket", () => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
+  const target = { wsUrl: "ws://localhost/janus-ws", mountpointId: 1 };
   function client() {
-    return new JanusStreamingClient({ wsUrl: "ws://localhost/janus-ws", mountpointId: 1, onRemoteTrack: vi.fn() });
+    return new JanusStreamingClient({ onRemoteTrack: vi.fn() });
   }
-  it("times out twice without creating a session", async () => {
-    const result = expect(client().start()).rejects.toThrow("двух попыток");
+  it("bounds retries without creating a session", async () => {
+    const result = expect(client().start(target)).rejects.toThrow("трёх попыток");
     await vi.advanceTimersByTimeAsync(13000);
     await result;
-    expect(Socket.instances).toHaveLength(2);
+    expect(Socket.instances).toHaveLength(3);
     for (const ws of Socket.instances) expect(ws.send).not.toHaveBeenCalled();
   });
   it("cancels a pending retry when the viewer leaves", async () => {
     const c = client();
-    const result = expect(c.start()).rejects.toMatchObject({ name: "AbortError" });
+    const result = expect(c.start(target)).rejects.toMatchObject({ name: "AbortError" });
     Socket.instances[0].onerror?.();
     await c.stop();
     await vi.advanceTimersByTimeAsync(13000);
@@ -45,7 +46,7 @@ describe("opening a Janus socket", () => {
   });
   it("creates exactly one Janus session after a successful retry", async () => {
     const c = client();
-    const result = expect(c.start()).rejects.toThrow("stopped");
+    const result = expect(c.start(target)).rejects.toThrow("stopped");
     Socket.instances[0].onclose?.();
     await vi.advanceTimersByTimeAsync(500);
     const ws = Socket.instances[1];
@@ -59,7 +60,7 @@ describe("opening a Janus socket", () => {
   });
   it("replaces a stalled handshake before create and ignores a late open", async () => {
     const c = client();
-    const result = expect(c.start()).rejects.toThrow("stopped");
+    const result = expect(c.start(target)).rejects.toThrow("stopped");
     const first = Socket.instances[0];
     const lateOpen = first.onopen;
     await vi.advanceTimersByTimeAsync(1501);
@@ -67,7 +68,7 @@ describe("opening a Janus socket", () => {
     expect(Socket.instances).toHaveLength(2);
     lateOpen?.();
     const next = Socket.instances[1];
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(1200);
     next.readyState = Socket.OPEN;
     next.onopen?.();
     await Promise.resolve();
@@ -78,11 +79,61 @@ describe("opening a Janus socket", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("prepares one socket without starting a session and reuses it on START", async () => {
+    const c = client();
+    const ready = c.prepare(target.wsUrl);
+    const ws = Socket.instances[0];
+    ws.readyState = Socket.OPEN;
+    ws.onopen?.();
+    await ready;
+    await c.prepare(target.wsUrl);
+    expect(ws.send).not.toHaveBeenCalled();
+    const result = expect(c.start(target)).rejects.toThrow("stopped");
+    await Promise.resolve();
+    expect(Socket.instances).toHaveLength(1);
+    expect(ws.send).toHaveBeenCalledTimes(1);
+    await expect(c.start(target)).rejects.toThrow("already in use");
+    await c.stop();
+    await result;
+  });
+
+  it.each(["disconnect", "different path"])("replaces an unusable idle connection on %s", async reason => {
+    const c = client();
+    const ready = c.prepare(target.wsUrl);
+    const first = Socket.instances[0];
+    first.readyState = Socket.OPEN;
+    first.onopen?.();
+    await ready;
+    if (reason === "disconnect") first.onclose?.();
+    const result = expect(c.start({ ...target, wsUrl: reason === "disconnect" ? target.wsUrl : target.wsUrl + "/other" })).rejects.toThrow("stopped");
+    const ws = Socket.instances[1];
+    ws.readyState = Socket.OPEN;
+    ws.onopen?.();
+    await Promise.resolve();
+    expect(first.send).not.toHaveBeenCalled();
+    expect(ws.send).toHaveBeenCalledOnce();
+    await c.stop();
+    await result;
+  });
+
+  it("closes a prepared socket when admission fails, without creating any session", async () => {
+    const c = client();
+    const ready = c.prepare(target.wsUrl);
+    const first = Socket.instances[0];
+    first.readyState = Socket.OPEN;
+    first.onopen?.();
+    await ready;
+    await c.stop();
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(first.send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("releases a session once without sending commands to a removed handle", async () => {
     const close = vi.fn();
     vi.stubGlobal("RTCPeerConnection", class { close = close; });
     const c = client();
-    const result = c.start();
+    const result = c.start(target);
     const ws = Socket.instances[0];
     ws.readyState = Socket.OPEN;
     ws.onopen?.();
