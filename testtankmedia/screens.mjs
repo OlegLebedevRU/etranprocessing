@@ -136,25 +136,31 @@ async function pool(items, fn, limit = 3) {
   if (errors.length) throw errors[0];
 }
 const targets = [];
+const source = control ? "disp:tank-primary" : "disp:l4rt2-primary";
+
+async function waitForDesktop(id) {
+  // A local SUBACK can precede ingestion of the retained CTL presence.
+  for (const ms of [0, 400, 1000, 3000, 6000, 10000, 11000]) {
+    if (ms) await delay(ms);
+    check(!aborted, "cancelled");
+    const { agent } = await request(id, "control/status");
+    if (!agent?.online || agent.stale || !agent.desktop_available) continue;
+    const d = agent.inventory?.displays?.find(
+      (x) => (x.desktop_id || x.id) === source,
+    );
+    check(
+      d &&
+        d.name === "Tank Desktop " + (id - 1000013) &&
+        d.policy === (control ? "input" : "view"),
+      id + " unexpected display",
+    );
+    return;
+  }
+  throw new Failure(id + " desktop unavailable");
+}
 async function start(id) {
   check(!aborted, "cancelled");
-  const t = Date.now(),
-    source = control ? "disp:tank-primary" : "disp:l4rt2-primary";
-  const inv = await request(
-    id,
-    "inventory?refresh=0&contract_version=3&source_id=" +
-      encodeURIComponent(source) +
-      "&profile_id=" +
-      profile,
-  );
-  const d = inv?.displays?.find((x) => (x.desktop_id || x.id) === source);
-  check(
-    d &&
-      d.name === "Tank Desktop " + (id - 1000013) &&
-      d.policy === (control ? "input" : "view"),
-    id + " unexpected display",
-  );
-  check(!aborted, "cancelled");
+  const t = Date.now();
   const lease = await request(id, "control/lease", "POST", {
     scope: "stream",
     ttl_sec: 60,
@@ -441,7 +447,7 @@ async function main() {
       "unexpected inventory",
     );
     log("online", { count, profile, workload, visible, seconds });
-    await delay(1200);
+    await pool(ids, waitForDesktop);
     await pool(ids, start);
     await receive();
   } finally {
