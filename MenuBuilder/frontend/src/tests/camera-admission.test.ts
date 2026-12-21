@@ -117,6 +117,16 @@ describe("camera refresh on an explicit start", () => {
 });
 
 describe("camera pre-lease admission", () => {
+  it("uses readiness without enrollment polling on a wake-capable camera", async () => {
+    const calls = api(), attempt = new CameraAttempt();
+    calls.cameraReadiness.mockRejectedValue(new Error("boot changed"));
+    await expect(admitCamera(4623, { ...selection, enrollmentWake: true }, attempt, vi.fn(), calls))
+      .rejects.toThrow("boot changed");
+    expect(calls.prepareCamera).toHaveBeenCalledWith(4623, selection, attempt.signal);
+    expect(calls.cameraEnrollment).not.toHaveBeenCalled();
+    expect(calls.cameraReadiness).toHaveBeenCalledOnce();
+    attempt.finish();
+  });
   it("orders preparation, enrollment and readiness with the captured selection", async () => {
     const attempt = new CameraAttempt(); const calls = api(); const stage = vi.fn();
     expect(await admitCamera(4623, selection, attempt, stage, calls)).toEqual({ ticket: "opaque-ready" });

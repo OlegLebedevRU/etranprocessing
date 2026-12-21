@@ -125,7 +125,7 @@ class Agent:
         corr = str(uuid4())
         self.publish(
             "evt",
-            gauge(self.index, number),
+            gauge(self.index, number, self.camera.boot),
             corr=corr.encode(),
             headers=[
                 ("dev_event_id", str(number)),
@@ -177,7 +177,7 @@ class Agent:
         self.log("accepted", kind=m["type"], channel="camera")
         self.sync_stream("camera", self.camera)
         if response:
-            self.publish("ctl", response, corr=corr)
+            self.publish("ctl", response, corr=response.get("enrollment_id", "").encode() or corr)
         if not self.local and m["type"] in ("stream_start", "stream_stop"):
             self.status()
 
@@ -262,7 +262,7 @@ class Agent:
         end = millis() + seconds * 1000
         self.client.connect(self.host, 8883, keepalive=30)
         next_status = millis() + 30000 if self.local else 0
-        next_gauge = next_hello = 0
+        next_gauge = 0
         handshake = millis() + 10000
         try:
             while not self.done and millis() < end:
@@ -291,16 +291,6 @@ class Agent:
                     if self.mode != "screen" and now >= next_gauge:
                         self.snapshot()
                         next_gauge = now + 10000
-                    if (
-                        self.arm
-                        and self.mode != "screen"
-                        and now >= next_hello
-                        and not self.camera.active
-                        and not self.camera.ready
-                    ):
-                        hello = self.camera.hello(now)
-                        self.publish("ctl", hello, corr=hello["enrollment_id"].encode())
-                        next_hello = now + 6000
                 await asyncio.sleep(0.01)
             if not self.subscribed or not self.online:
                 raise ConnectionError("session unavailable")

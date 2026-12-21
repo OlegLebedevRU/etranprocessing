@@ -65,11 +65,28 @@ def test_topics():
 
 def test_access():
     a = ctl.Camera(1, "test")
-    hello = a.hello(100)
+    wake = dict(
+        type="camera_enrollment_wake_v1",
+        sn=a.sn,
+        boot_id=a.boot,
+        command_id=ctl.uid(),
+        issuer_epoch=ctl.uid(),
+    )
+    corr = wake["command_id"].encode()
+    camera = ctl.gauge(1, 0, a.boot)["300"][0]["450"]["cameras"][0]
+    assert camera["enrollment_wake_v1"] == a.boot
+    for bad in (dict(boot_id=ctl.uid()), dict(sn="other"), dict(extra=True)):
+        with pytest.raises(ValueError):
+            a.receive(wake | bad, corr, 99)
+    with pytest.raises(ValueError):
+        a.receive(wake, ctl.uid().encode(), 99)
+    hello = a.receive(wake, corr, 100)
+    assert hello and hello["type"] == "camera_enrollment_hello"
+    assert a.receive(wake, corr, 101) is None and a.until == 5100
     eid = hello["enrollment_id"]
     d = dict(
         contract_version=3,
-        descriptor_revision=ctl.uid(),
+        descriptor_revision=wake["command_id"],
         source_type="camera",
         source_id=ctl.SOURCE,
         geometry_generation=1,
@@ -95,7 +112,7 @@ def test_access():
         cadence_revision=ctl.CAD,
         media_contract_revision=ctl.MEDIA,
         issuer_generation=1,
-        issuer_epoch=ctl.uid(),
+        issuer_epoch=wake["issuer_epoch"],
         server_challenge=ctl.uid(),
         admission_floor=0,
         binding=b,
@@ -104,6 +121,8 @@ def test_access():
     )
     with pytest.raises(ValueError):
         a.receive(dict(offer, binding_hash="0" * 64), eid.encode(), 101)
+    with pytest.raises(ValueError):
+        a.receive(dict(offer, issuer_epoch=ctl.uid()), eid.encode(), 101)
     proof = a.receive(offer, eid.encode(), 102)
     assert proof
     a.receive(dict(proof, type="camera_enrollment_commit"), eid.encode(), 103)
@@ -146,6 +165,9 @@ def test_access():
         with pytest.raises(ValueError):
             a.receive(cmd | wrong, cid, 201)
     ack = a.receive(cmd, cid, 300)
+    other = dict(wake, command_id=ctl.uid())
+    with pytest.raises(ValueError):
+        a.receive(other, other["command_id"].encode(), 301)
     assert a.receive(cmd, cid, 350) == ack and a.deadline == 60200
     renew: dict = dict(
         cmd,

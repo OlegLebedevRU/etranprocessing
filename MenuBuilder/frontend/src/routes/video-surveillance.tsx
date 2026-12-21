@@ -792,6 +792,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         const candidates = camera?.discovery?.candidates.filter(c => c.port_verified && c.auth === "verified") ?? [];
         if (!camera?.discovery || candidates.length !== 1) throw new Error("Выберите одну подтверждённую камеру на port-2 и обновите сведения");
         const ready = await admitCamera(deviceId, {
+          enrollmentWake: !!camera.enrollment_wake_v1,
           source_id: "cam:ip000001", physical_camera_mac: candidates[0].mac,
           discovery_generation: camera.discovery.generation, codec_policy: codecPolicy,
           profile_id: selectedProfile as "low" | "default",

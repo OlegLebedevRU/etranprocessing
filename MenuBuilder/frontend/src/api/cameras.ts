@@ -18,6 +18,7 @@ export interface CameraProbe {
   metrics?: Record<string, number>;
 }
 export interface CameraState {
+  enrollment_wake_v1?: string;
   camera_id: string; status?: string; stale?: boolean; revision?: string | null;
   camera_contract_revision?: string;
   auth_source?: "native" | "custom" | "none";

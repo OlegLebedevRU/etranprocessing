@@ -84,7 +84,7 @@ def observation():
     )
 
 
-def gauge(index: int, event: int):
+def gauge(index: int, event: int, boot: str):
     candidate = dict(
         candidate_id="native-port2",
         mac=mac(index),
@@ -107,6 +107,7 @@ def gauge(index: int, event: int):
     )
     camera = dict(
         camera_id=SOURCE,
+        enrollment_wake_v1=boot,
         revision=None,
         discovery=discovery,
         auth_source="native",
@@ -180,9 +181,13 @@ class Camera:
         self.last_seq = 0
         self.last_issue = 0
         self.receipts: dict = {}
+        self.wakes: dict[str, str] = {}
 
-    def hello(self, now: int) -> dict:
+    def hello(self, now: int, command_id: str, epoch: str) -> dict:
         require(not self.active and not self.ready)
+        self.wakes[command_id] = epoch
+        if len(self.wakes) > 64:
+            del self.wakes[next(iter(self.wakes))]
         self.authority = {}
         self.proof = {}
         self.receipts.clear()
@@ -217,6 +222,8 @@ class Camera:
             return None
         require(
             m["type"] == "camera_enrollment_offer"
+            and m["descriptor"]["descriptor_revision"] == next(reversed(self.wakes))
+            and self.wakes[m["descriptor"]["descriptor_revision"]] == m["issuer_epoch"]
             and m["revision"] == ENR
             and m["ctl_revision"] == CTL
             and m["camera_contract_revision"] == CAM
@@ -272,10 +279,22 @@ class Camera:
         ):
             self.stop()
 
-    def receive(self, m: dict, correlation: bytes, now: int):
+    def receive(self, m: dict, correlation: bytes, now: int) -> dict | None:
         self.expire(now)
         kind = m["type"]
         require(m["sn"] == self.sn and isinstance(kind, str))
+        if kind == "camera_enrollment_wake_v1":
+            key = valid_id(m["command_id"])
+            require(
+                set(m) == {"type", "sn", "command_id", "boot_id", "issuer_epoch"}
+                and correlation == key.encode()
+                and UUID(key).version == 4
+                and m["boot_id"] == self.boot
+                and UUID(valid_id(m["issuer_epoch"])).version == 4
+            )
+            if key in self.wakes:
+                return None
+            return self.hello(now, key, m["issuer_epoch"])
         if kind.startswith("camera_enrollment_"):
             require(correlation == valid_id(m["enrollment_id"]).encode())
             return self.enrollment(m, now)

@@ -83,14 +83,16 @@ async function runCameraCheck(device: number, action: "refresh" | "discover", at
   throw new Error("Терминал не успел подтвердить новый снимок камеры");
 }
 
-export async function admitCamera(device: number, selection: CameraPreparation, attempt: CameraAttempt,
+export async function admitCamera(device: number, { enrollmentWake, ...selection }: CameraPreparation & { enrollmentWake?: boolean }, attempt: CameraAttempt,
   stage: (value: string) => void,
   api = { prepareCamera, cameraEnrollment, cameraReadiness }) {
   stage("Проверка камеры…");
   const deadline = performance.now() + 30000;
   const prepared = await attempt.wait(api.prepareCamera(device, selection, attempt.signal));
   stage("Подключение терминала…");
-  while (true) {
+  // Wake-capable agents complete enrollment in prepare. Readiness still verifies
+  // the current boot, descriptor and one-time challenge before any lease.
+  while (!enrollmentWake) {
     if (performance.now() >= deadline) throw new Error("Терминал не подтвердил подключение камеры вовремя. Проверьте обновление терминала.");
     const state = await attempt.wait(api.cameraEnrollment(device, prepared, attempt.signal));
     if (performance.now() >= deadline) throw new Error("Время подключения камеры истекло");
