@@ -3,6 +3,8 @@
 import subprocess
 from pathlib import Path
 
+from media import FPS, SCREEN_FPS
+
 SEGMENTS = [
     (0, 0, 96, 12),
     (84, 0, 12, 96),
@@ -15,6 +17,7 @@ SEGMENTS = [
 
 
 def build(index: int, digits: str, screen: bool = False) -> None:
+    fps = SCREEN_FPS if screen else FPS
     filters = [f"hue=h={120 * (index - 1)}", "drawbox=40:40:160:256:black:t=fill"]
     if screen:
         filters += [
@@ -47,11 +50,11 @@ def build(index: int, digits: str, screen: bool = False) -> None:
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=1920x1080:rate=20",
+            f"testsrc2=size=1920x1080:rate={fps}",
             "-vf",
             ",".join(filters),
             "-frames:v",
-            "300",
+            str(fps * 15),
             "-c:v",
             "libx264",
             "-preset",
@@ -67,7 +70,7 @@ def build(index: int, digits: str, screen: bool = False) -> None:
             "-bf",
             "0",
             "-g",
-            "20",
+            str(fps),
             "-b:v",
             "2300k",
             "-maxrate",

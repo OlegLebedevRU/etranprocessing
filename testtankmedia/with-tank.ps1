@@ -4,11 +4,13 @@ param(
     [Parameter(Mandatory, Position=0)]
     [scriptblock] $Test,
     [ValidateRange(10,3600)]
-    [int] $Seconds = 600
+    [int] $Seconds = 600,
+    [ValidateSet("camera", "screen", "both")]
+    [string] $Mode = "camera"
 )
 $ErrorActionPreference = 'Stop'
 $tankCommand = Join-Path $PSScriptRoot 'tank.ps1'
-$run = & $tankCommand start --seconds $Seconds --json | ConvertFrom-Json
+$run = & $tankCommand start --mode $Mode --seconds $Seconds --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$run.run_id) { throw 'tank start failed' }
 if (!$run.created) { throw "tank already in use ($($run.run_id)). Existing run left unchanged." }
 $owned = $run.run_id

@@ -27,6 +27,7 @@ async def broker():
         env = dict(os.environ, LD_LIBRARY_PATH=str(base / "usr/lib/x86_64-linux-gnu"))
         password = secrets.token_urlsafe(32)
         passwd = Path(tmp) / "passwd"
+        passwd.touch(mode=0o600, exist_ok=False)
         passwd.write_text("tank:" + password + "\n")
         encoder = await asyncio.create_subprocess_exec(
             str(base / "usr/bin/mosquitto_passwd"), "-U", str(passwd), env=env

@@ -47,7 +47,9 @@ export async function loadDeviceDirectory(
     if (target) return device.device_id === target;
     if (mode === "files") return device.status === "online";
     if (mode === "camera") return isOpenIpcCamera(device);
-    if (mode === "desktop") return device.tags.some(t => t.tag === "sys" && t.value === "windows");
+    if (mode === "desktop") return device.tags.some(t =>
+      (t.tag === "sys" && t.value === "windows") || (t.tag === "desktop" && t.value === "l4desk")
+    );
     return true;
   });
   const settings = new Map<number, TerminalSettingsItem>();

@@ -10,11 +10,13 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 FPS = 20
+SCREEN_FPS = 15
 PT = 97
 MTU = 1180
 
 
 def read_clip(path: Path) -> list[list[bytes]]:
+    fps = SCREEN_FPS if path.name.startswith("screen") else FPS
     frames: list[list[bytes]] = []
     for nal in re.split(rb"\x00{2,}\x01", path.read_bytes()):
         if not nal:
@@ -26,11 +28,11 @@ def read_clip(path: Path) -> list[list[bytes]]:
             if kind == 7 and nal[1:4].hex() != "640033":
                 raise ValueError("unexpected SPS profile")
             frames[-1].append(nal)
-    if len(frames) != 300:
-        raise ValueError("expected 15 seconds at 20 fps")
+    if len(frames) != 15 * fps:
+        raise ValueError("expected 15 seconds at the declared frame rate")
     for n, frame in enumerate(frames):
         kinds = [nal[0] & 31 for nal in frame]
-        if not kinds or kinds[-1] != (1 if n % FPS else 5) or (not n % FPS and kinds[:2] != [7, 8]):
+        if not kinds or kinds[-1] != (1 if n % fps else 5) or (not n % fps and kinds[:2] != [7, 8]):
             raise ValueError("bad access unit")
     return frames
 
@@ -46,7 +48,8 @@ def payloads(nal: bytes) -> Iterator[bytes]:
 
 
 class Packetizer:
-    def __init__(self):
+    def __init__(self, fps=FPS):
+        self.step = 90000 // fps
         self.seq = secrets.randbits(16)
         self.timestamp = secrets.randbits(32)
         self.ssrc = secrets.randbits(32)
@@ -73,7 +76,7 @@ class Packetizer:
             result.extend(data)
             self.seq = (self.seq + 1) & 65535
             self.packets += 1
-        self.timestamp = (self.timestamp + 90000 // FPS) & 0xFFFFFFFF
+        self.timestamp = (self.timestamp + self.step) & 0xFFFFFFFF
         return bytes(result)
 
 
@@ -88,7 +91,8 @@ async def forward(
 ):
     async with asyncio.timeout(4):
         reader, writer = await asyncio.open_connection(host, 8443, ssl=ctx, server_hostname=host)
-    sender = Packetizer()
+    fps = SCREEN_FPS if desktop else FPS
+    sender = Packetizer(fps)
     try:
         if not allowed():
             return
@@ -101,7 +105,7 @@ async def forward(
         while allowed():
             if reader.at_eof() or reader.exception():
                 raise ConnectionError("ingress disconnected")
-            if n / FPS + 0.5 < time.monotonic() - start:
+            if n / fps + 0.5 < time.monotonic() - start:
                 raise TimeoutError("media pacing stalled")
             block = sender.frame(frames[n % len(frames)])
             if not allowed():
@@ -110,7 +114,7 @@ async def forward(
             await asyncio.wait_for(writer.drain(), 0.45)
             n += 1
             size += len(block)
-            if n == 1 or n % (5 * FPS) == 0:
+            if n == 1 or n % (5 * fps) == 0:
                 report(
                     "sent",
                     frames=n,
@@ -118,6 +122,6 @@ async def forward(
                     bytes=size,
                     elapsed=round(time.monotonic() - start, 3),
                 )
-            await asyncio.sleep(max(0, start + n / FPS - time.monotonic()))
+            await asyncio.sleep(max(0, start + n / fps - time.monotonic()))
     finally:
         writer.transport.abort()

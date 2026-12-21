@@ -3,7 +3,9 @@
 import time
 
 from control import TRACK, integer, now_iso, presence, require, uid, valid_id
+from media import SCREEN_FPS
 
+DISPLAY_TRACK = dict(TRACK, fps=SCREEN_FPS)
 DISPLAY = "disp:l4rt2-primary"
 
 
@@ -71,7 +73,7 @@ class Desktop:
                     status="ready",
                     reason_code=None,
                     probe_evidence="encoded_sequence",
-                    profiles=[dict(profile_id=p, track=TRACK) for p in ("low", "default")],
+                    profiles=[dict(profile_id=p, track=DISPLAY_TRACK) for p in ("low", "default")],
                 )
             ],
         )
@@ -130,7 +132,7 @@ class Desktop:
                         descriptor_revision=valid_id(d["descriptor_revision"]),
                         geometry_generation=1,
                         profile_id=d["profile_id"],
-                        tracks=[TRACK],
+                        tracks=[DISPLAY_TRACK],
                     )
                 )
                 response = dict(

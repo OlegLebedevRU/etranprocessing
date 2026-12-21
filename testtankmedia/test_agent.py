@@ -174,7 +174,7 @@ def test_access():
 def test_desktop_contract(monkeypatch):
     import time
 
-    from desktop import DISPLAY, Desktop
+    from desktop import DISPLAY, DISPLAY_TRACK, Desktop
 
     desk = Desktop("test")
     monkeypatch.setattr(time, "time_ns", lambda: 100000000000)
@@ -208,7 +208,7 @@ def test_desktop_contract(monkeypatch):
         source_id=DISPLAY,
         geometry_generation=1,
         profile_id="default",
-        tracks=[ctl.TRACK],
+        tracks=[DISPLAY_TRACK],
     )
     result = command(
         "stream_start",

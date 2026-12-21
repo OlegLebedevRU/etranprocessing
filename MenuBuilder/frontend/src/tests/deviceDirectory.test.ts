@@ -13,6 +13,21 @@ const signal = new AbortController().signal;
 beforeEach(() => vi.resetAllMocks());
 
 describe("device directory", () => {
+  it("allows explicit desktop publishers without reclassifying the OS or losing camera visibility", async () => {
+    const camera = { tag: "camera", value: "openipc" };
+    const screen = { tag: "desktop", value: "l4desk" };
+    vi.mocked(getDevices).mockResolvedValue({ pages: 1, items: [
+      device(1), { ...device(2), tags: [camera, screen] }, { ...device(3), tags: [camera] },
+      { ...device(4), tags: [screen] },
+    ] } as any);
+    vi.mocked(listTerminalsSettings).mockResolvedValue({
+      items: [1, 2, 3, 4].map(device_id => ({ device_id, is_active: true, user_disabled: device_id === 4 })),
+    } as any);
+    expect((await loadDeviceDirectory(1, "desktop", signal)).devices.map(d => d.device_id)).toEqual([1, 2]);
+    expect((await loadDeviceDirectory(1, "camera", signal)).devices.map(d => d.device_id)).toEqual([2, 3]);
+  });
+
+
   it("limits settings to candidates, respects both filter bounds and keeps portal visibility", async () => {
     const ids = Array.from({ length: 205 }, (_, i) => 1000000000 + i);
     vi.mocked(getDevices).mockImplementation(async (_, options) => {
