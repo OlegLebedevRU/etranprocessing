@@ -1388,24 +1388,23 @@ async def stop_device_stream(
             )
         lease_id = str(lease_info["lease_id"])
 
-    if (
-        isinstance(active_before, L4DeskRemoteSession)
-        or settings.video_contract_v2_enabled
-    ) and status_data is None:
+    # Before START commits a row, only the lease identifies the target.
+    # app1 stops by exact lease, including v2. A lookup by SN here could
+    # instead read the other channel and build a STOP for its publisher.
+    if isinstance(active_before, L4DeskRemoteSession) and status_data is None:
         try:
             status_data = await load_video_status(
                 iot_client,
                 terminal.sn,
                 org_id=org_id,
                 user=user,
-                channel=getattr(active_before, "media_channel", None),
+                channel=active_before.media_channel,
                 **camera_context,
             )
         except HTTPException:
-            if settings.video_contract_v2_enabled or (
-                active_before
-                and str(active_before.operation_id).startswith("op-stream-v2-")
-            ):
+            if settings.video_contract_v2_enabled or str(
+                active_before.operation_id
+            ).startswith("op-stream-v2-"):
                 raise
             logger.warning(
                 "Could not verify provider epoch before video stop for %s", terminal.sn

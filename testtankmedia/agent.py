@@ -136,6 +136,8 @@ class Agent:
     def message(self, client, userdata, packet):
         if not self.arm or self.done or not self.subscribed:
             return
+        stage = "envelope"
+        channel = "camera"
         try:
             require(
                 packet.qos == 1
@@ -143,19 +145,32 @@ class Agent:
                 and len(packet.payload) <= 4096
                 and packet.topic == f"srv/{self.sn}/ctl"
             )
+            stage = "correlation"
             corr = getattr(packet.properties, "CorrelationData", None)
             if not isinstance(corr, bytes) or len(corr) != 36:
                 raise ValueError("invalid correlation")
+            stage = "decode"
             m = json.loads(packet.payload, object_pairs_hook=unique)
             if m.get("v") == 2:
+                channel = "screen"
+                stage = "loopback"
                 require(self.local is not None)
                 assert self.local
                 self.local.send(self.local.gateway, self.local.inbound, packet.payload, corr)
                 return
+            stage = "camera"
             require(self.mode != "screen")
             response = self.camera.receive(m, corr, millis())
         except ValueError, TypeError, KeyError, AttributeError, RecursionError:
-            self.log("rejected", channel="camera")
+            self.log(
+                "rejected",
+                channel=channel,
+                reason=stage,
+                qos=packet.qos,
+                retained=bool(packet.retain),
+                size=len(packet.payload),
+                correlation_size=len(getattr(packet.properties, "CorrelationData", b"")),
+            )
             return
         self.log("accepted", kind=m["type"], channel="camera")
         if response:

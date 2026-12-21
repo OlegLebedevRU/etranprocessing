@@ -724,3 +724,36 @@ async def test_string_org_id_boundary_cast(mock_db_session):
             )
             assert resp.status_code == 200
             assert resp.json()["result"] == "ok"
+
+
+@pytest.mark.anyio
+async def test_abort_before_session_commit_stops_only_its_lease(
+    mock_db_session, operator_headers
+):
+    from app.routers import video_control
+
+    with (
+        patch.object(video_control.settings, "video_contract_v2_enabled", True),
+        patch.object(
+            L4DeskRepository, "get_active_session_by_terminal_id", return_value=None
+        ),
+        patch.object(video_control, "load_video_status") as by_terminal,
+        patch.object(
+            iot_client,
+            "remote_input_stream_stop",
+            return_value={"result": "already_stopped"},
+        ) as stop,
+        patch.object(media_orchestrator_client, "stop_session_for_sn") as release,
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/video/devices/1/stream/stop",
+                json={"lease_id": "desktop-lease"},
+                headers=operator_headers,
+            )
+        assert resp.status_code == 200
+        by_terminal.assert_not_awaited()
+        assert stop.await_args.kwargs["lease_id"] == "desktop-lease"
+        assert release.await_args.kwargs["lease_id"] == "desktop-lease"
