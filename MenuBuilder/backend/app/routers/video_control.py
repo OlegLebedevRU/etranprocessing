@@ -790,7 +790,7 @@ async def acquire_device_control_lease(
             )
         if not active_sess:
             opened_at = datetime.now(UTC)
-            session = await repo.create_remote_session(
+            await repo.create_remote_session(
                 tenant_id=terminal.org_id,
                 terminal_id=terminal.id,
                 operation_id=f"op-console-{lease_id}",
@@ -800,8 +800,8 @@ async def acquire_device_control_lease(
                 provider_session_id=lease_id,
                 state="active",
                 active_at=opened_at,
+                last_cursor=initial_metering_cursor(opened_at),
             )
-            session.last_cursor = initial_metering_cursor(opened_at)
             await db.commit()
 
     return ControlLeaseResponse(
@@ -1147,6 +1147,8 @@ async def start_device_stream(
         if extended is None:
             # New H264 requests keep the existing route-before-start adapter.
             prepared = await create_video_session(device_id, user=user, db=db)
+    # A failed flush expires the ORM object before compensating STOP.
+    sn = terminal.sn
     try:
         res = (
             extended
@@ -1189,7 +1191,7 @@ async def start_device_stream(
                 )
             if not active_sess:
                 opened_at = datetime.now(UTC)
-                session = await repo.create_remote_session(
+                await repo.create_remote_session(
                     tenant_id=terminal.org_id,
                     terminal_id=terminal.id,
                     operation_id=session_operation,
@@ -1199,10 +1201,10 @@ async def start_device_stream(
                     provider_session_id=stream_inst_id,
                     state="active",
                     active_at=opened_at,
+                    media_channel=media_channel,
+                    provider_lease_id=lease_id,
+                    last_cursor=initial_metering_cursor(opened_at),
                 )
-                session.media_channel = media_channel
-                session.provider_lease_id = lease_id
-                session.last_cursor = initial_metering_cursor(opened_at)
                 await db.commit()
             elif active_sess.provider_session_id != stream_inst_id:
                 # A deliberate source switch under one still-active provider
@@ -1288,24 +1290,26 @@ async def start_device_stream(
     except Exception:
         # A provider start can succeed before the local session commit fails.
         # Stop that stream so it cannot continue without a billing record.
-        logger.exception("Local video session persistence failed for %s", terminal.sn)
+        logger.exception("Local video session persistence failed for %s", sn)
+        if not db.is_active:
+            await db.rollback()
         try:
             if extended:
                 snapshot = await load_video_status(
                     iot_client,
-                    terminal.sn,
+                    sn,
                     org_id=org_id,
                     user=user,
                     channel=body.mode,
                     **camera_result_state_options(extended),
                 )
-                stop = make_stop_command(terminal.sn, lease_id, snapshot)
+                stop = make_stop_command(sn, lease_id, snapshot)
                 if (
                     stop
                     and stop["stream_instance_id"] == extended["stream_instance_id"]
                 ):
                     await iot_client.remote_video_v2(
-                        terminal.sn,
+                        sn,
                         "stop",
                         payload=stop,
                         **media_contract_options(extended["descriptor"]),
@@ -1314,7 +1318,7 @@ async def start_device_stream(
                         user=user,
                     )
                 identity = media_identity(
-                    terminal.sn,
+                    sn,
                     lease_id,
                     extended["stream_instance_id"],
                     extended["descriptor"],
@@ -1331,7 +1335,7 @@ async def start_device_stream(
                     user=user,
                 )
         except Exception:
-            logger.exception("Compensating video stop failed for %s", terminal.sn)
+            logger.exception("Compensating video stop failed for %s", sn)
         raise
 
 

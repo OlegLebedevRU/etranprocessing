@@ -315,6 +315,7 @@ async def test_marker_and_unpersisted_start_compensation_use_validated_result(
     lifecycle.repository.ensure_l4desk_terminal = AsyncMock(
         side_effect=RuntimeError("persistence_failed") if fail_persistence else None
     )
+    lifecycle.started["media_channel"] = "camera"
     lifecycle.repository.create_remote_session = AsyncMock(
         return_value=lifecycle.session
     )
@@ -344,8 +345,12 @@ async def test_marker_and_unpersisted_start_compensation_use_validated_result(
         assert any(r["path"].endswith("/sessions/stop") for r in lifecycle.seen)
     else:
         await video_control.start_device_stream(4623, body, lifecycle.user, AsyncMock())
+        insert = lifecycle.repository.create_remote_session.await_args.kwargs
+        assert insert["media_channel"] == "camera"
+        assert insert["provider_lease_id"] == body.lease_id
+        assert insert["last_cursor"] > 0
         assert (
-            lifecycle.repository.create_remote_session.await_args.kwargs["operation_id"]
+            insert["operation_id"]
             == "op-stream-v2-camera14-" + lifecycle.state["stream_instance_id"]
         )
 
