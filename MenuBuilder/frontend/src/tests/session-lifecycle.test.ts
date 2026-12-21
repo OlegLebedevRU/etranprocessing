@@ -38,7 +38,7 @@ describe("SessionLifecycleCoordinator & Reproduction Tests", () => {
     vi.setSystemTime(2000);
     const interval = camera ? 10000 : 5000;
     coordinator.startSession({ deviceId: 1, leaseId: "lease", streamInstanceId: "stream",
-      ...renewalSchedule(15, camera, 1) });
+      ...renewalSchedule(15, camera ? "camera" : undefined, 1) });
     await vi.advanceTimersByTimeAsync(interval - 1);
     expect(renew).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2001);
@@ -59,19 +59,25 @@ describe("SessionLifecycleCoordinator & Reproduction Tests", () => {
         onReleaseRequest: vi.fn(), onSessionTerminated: vi.fn(), onLeaseLost: vi.fn(),
       });
       client.startSession({ deviceId, leaseId: String(deviceId), streamInstanceId: "stream",
-        ...renewalSchedule(15, true, deviceId) });
+        ...renewalSchedule(15, "camera", deviceId) });
       return client;
     });
     await vi.advanceTimersByTimeAsync(20000);
     expect(calls).toEqual([6000, 8000, 10000, 16000, 18000, 20000]);
     await Promise.all(clients.map(client => client.stopSession()));
-    expect(renewalSchedule(15, false, 3)).toEqual({ keepaliveIntervalMs: 5000 });
+    expect(renewalSchedule(15, undefined, 3)).toEqual({ keepaliveIntervalMs: 5000 });
+  });
+
+  it("offsets the paired desktop without changing legacy timing", () => {
+    vi.setSystemTime(0);
+    expect(renewalSchedule(15, "desktop", 3)).toEqual({ keepaliveIntervalMs: 10000, firstRenewalMs: 7000 });
+    expect(renewalSchedule(15, "camera", 3)).toEqual({ keepaliveIntervalMs: 10000, firstRenewalMs: 6000 });
   });
 
   it("keeps short or unknown renewal hints conservative", () => {
-    for (const camera of [true, false]) {
-      expect(renewalSchedule(6, camera, 1)).toEqual({ keepaliveIntervalMs: 3000 });
-      expect(renewalSchedule(0, camera, 1)).toEqual({ keepaliveIntervalMs: 5000 });
+    for (const channel of ["camera", "desktop", undefined] as const) {
+      expect(renewalSchedule(6, channel, 1)).toEqual({ keepaliveIntervalMs: 3000 });
+      expect(renewalSchedule(0, channel, 1)).toEqual({ keepaliveIntervalMs: 5000 });
     }
   });
 

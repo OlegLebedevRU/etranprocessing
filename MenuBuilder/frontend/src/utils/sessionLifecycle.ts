@@ -6,15 +6,15 @@
  * input validation.
  */
 
-export function renewalSchedule(keepaliveSec: number, cameraOnly: boolean, deviceId: number) {
+export function renewalSchedule(keepaliveSec: number, channel: "camera" | "desktop" | undefined, deviceId: number) {
   if (!Number.isFinite(keepaliveSec) || keepaliveSec <= 0) return { keepaliveIntervalMs: 5000 };
-  if (!cameraOnly || keepaliveSec < 15) return { keepaliveIntervalMs: Math.min(keepaliveSec * 500, 5000) };
+  if (!channel || keepaliveSec < 15) return { keepaliveIntervalMs: Math.min(keepaliveSec * 500, 5000) };
 
-  // Spread the first renewal of 60 s camera leases across five 2 s slots.
+  // Stagger paired 60 s leases by 1 s so a terminal never renews both at once.
   // Only the initial delay uses wall time (4 to <14 s). Retries and subsequent
   // ticks stay relative to completion and never catch up missed slots.
   const interval = 10000;
-  const phase = (deviceId % 5) * 2000;
+  const phase = (deviceId % 5) * 2000 + (channel === "desktop" ? 1000 : 0);
   const untilSlot = (phase + interval - Date.now() % interval) % interval;
   const firstRenewalMs = untilSlot < 4000 ? untilSlot + interval : untilSlot;
   return { keepaliveIntervalMs: interval, firstRenewalMs };

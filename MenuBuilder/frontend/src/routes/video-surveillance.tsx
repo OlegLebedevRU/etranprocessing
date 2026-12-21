@@ -820,7 +820,9 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       attempt.check();
       setStatusText("Запуск видео…");
       // 1. Оператор запрашивает аренду со scope 'stream'
-      const leaseRes = await acquireControlLease(selectedDevice.device_id, "stream", cameraOnly ? 60 : undefined, undefined, cameraOnly ? "camera" : source.startsWith("usb-camera:") ? undefined : "desktop");
+      const channel = cameraOnly ? "camera" : source.startsWith("usb-camera:") ? undefined : "desktop";
+      const longLease = cameraOnly || source.startsWith("desktop:disp:l4rt2-");
+      const leaseRes = await acquireControlLease(deviceId, "stream", longLease ? 60 : undefined, undefined, channel);
       unregisteredLease = leaseRes.lease_id;
       attempt.check();
       setActiveLeaseId(leaseRes.lease_id);
@@ -856,7 +858,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         leaseId: leaseRes.lease_id,
         streamInstanceId: startRes.stream_instance_id,
         qualityWriterKey,
-        ...renewalSchedule(leaseRes.keepalive_sec, cameraOnly, selectedDevice.device_id),
+        ...renewalSchedule(leaseRes.keepalive_sec, longLease ? channel : undefined, deviceId),
       });
 
       // 4. Подключение WebRTC-клиента Janus
