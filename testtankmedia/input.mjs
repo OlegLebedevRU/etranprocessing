@@ -15,9 +15,11 @@ export async function exerciseInput(tab, sessions, idle) {
     Buffer.from(stripTypeScriptTypes(source, { mode: "transform" })).toString(
       "base64",
     );
-  await tab.evaluate(
+  return tab.evaluate(
     async ({ script, sessions, idle }) => {
       const clients = [],
+        opened = new Set(),
+        hello = new Set(),
         pending = new Map(),
         samples = [],
         dispatch = [],
@@ -54,6 +56,7 @@ export async function exerciseInput(tab, sessions, idle) {
           finish();
         }
       };
+      const start = performance.now();
       for (let i = 0; i < sessions.length; i += 5) {
         const portal = await import(script + "#" + i);
         groups.set(i, { portal, stop: portal.attachPortalSocket() });
@@ -69,10 +72,11 @@ export async function exerciseInput(tab, sessions, idle) {
                 lease,
               });
               clients.push({ device, lease, channel, portal });
-              const timeout = setTimeout(
-                () => reject(Error("control hello timeout")),
-                7000,
-              );
+              channel.onopen = () => opened.add(i);
+              const timeout = setTimeout(() => {
+                reject(Error("control hello timeout open=" + opened.size +
+                  " hello=" + hello.size + " group=" + Math.floor(i / 5)));
+              }, 7000);
               channel.onclose = () => {
                 clearTimeout(timeout);
                 fail("closed");
@@ -81,6 +85,7 @@ export async function exerciseInput(tab, sessions, idle) {
               channel.onmessage = ({ data }) => {
                 const msg = JSON.parse(data);
                 if (msg.type === "hello" && msg.lease_id === lease) {
+                  hello.add(i);
                   channel.send(JSON.stringify({ type: "input_heartbeat" }));
                   clearTimeout(timeout);
                   resolve();
@@ -110,6 +115,7 @@ export async function exerciseInput(tab, sessions, idle) {
             }),
         ),
       );
+      const readyMs = Math.round(performance.now() - start);
       window.tankRenew = (device) => {
         const c = clients.find((c) => c.device === device);
         c.channel.send(JSON.stringify({ type: "input_heartbeat" }));
@@ -182,6 +188,7 @@ export async function exerciseInput(tab, sessions, idle) {
           outsideMs: percentiles(outside),
         };
       };
+      return { readyMs, opened: opened.size, hello: hello.size };
     },
     { script, sessions, idle },
   );

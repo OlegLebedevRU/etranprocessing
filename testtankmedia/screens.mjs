@@ -262,11 +262,12 @@ async function receive() {
     );
   check(!aborted, "cancelled");
   if (control) {
-    await exerciseInput(
+    const admission = await exerciseInput(
       preview,
       Array.from(leases, ([device, l]) => ({ device, lease: l.lease_id })),
       idle,
     );
+    log("controlReady", admission);
     for (const l of leases.values()) l.portal = true;
   }
   async function* samples() {
@@ -502,7 +503,7 @@ main()
       e instanceof Failure
         ? e.message
         : (e.message?.match(
-            /control hello timeout|control closed|renew unavailable|Session closed|Target closed/,
+            /control hello timeout(?: open=\d+ hello=\d+ group=\d+)?|control closed|renew unavailable|Session closed|Target closed/,
           )?.[0] ?? e.name);
     log("failed", { reason });
     process.exit(1);
