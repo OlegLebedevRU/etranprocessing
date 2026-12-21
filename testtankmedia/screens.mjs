@@ -1,0 +1,355 @@
+// Run from the operator's PC. Keep the existing browser and its cookies there.
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+const { chromium } = createRequire(
+  new URL("../MenuBuilder/frontend/package.json", import.meta.url),
+)("playwright");
+const env = process.env,
+  count = Number(process.argv[2]),
+  seconds = Number(process.argv[3]),
+  profile = process.argv[4] ?? "low";
+const ssh = [
+  "-T",
+  "-o",
+  "StrictHostKeyChecking=yes",
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "ConnectTimeout=8",
+  "-o",
+  "ServerAliveInterval=10",
+  "-F",
+  env.TANK_SSH_CONFIG || join(homedir(), ".ssh", "testtankmedia.config"),
+  "tank",
+];
+const log = (event, data = {}) =>
+  console.log(
+    JSON.stringify({ time: new Date().toISOString(), event, ...data }),
+  );
+class Failure extends Error {}
+function check(value, msg) {
+  if (!value) throw new Failure(msg);
+}
+async function tank(...args) {
+  const p = spawn("ssh", ["-n", ...ssh, "~/tank", ...args, "--json"], {
+    windowsHide: true,
+    timeout: 60000,
+  });
+  let result = "";
+  p.stdout.on("data", (s) => (result += s));
+  p.stderr.resume();
+  const [code] = await once(p, "close");
+  check(
+    !code ||
+      (args[0] === "status" &&
+        code === 1 &&
+        JSON.parse(result).state === "failed"),
+    "tank " + args[0],
+  );
+  return JSON.parse(result);
+}
+let aborted = false,
+  receiver,
+  run,
+  page,
+  origin,
+  renewals = 0;
+const leases = new Map();
+function abort() {
+  aborted = true;
+  receiver?.stdin.end();
+}
+process.on("SIGINT", abort);
+process.on("SIGTERM", abort);
+async function request(id, path, method = "GET", body) {
+  const result = await page.evaluate(
+    async ({ origin, id, path, method, body }) => {
+      if (location.origin !== origin) return { status: 0 };
+      const res = await fetch("/api/v1/video/devices/" + id + "/" + path, {
+        method,
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        redirect: "error",
+        signal: AbortSignal.timeout(path === "stream/start" ? 45000 : 12000),
+      });
+      return {
+        status: res.status,
+        data:
+          res.ok && res.status !== 204
+            ? await res.json().catch(() => null)
+            : null,
+      };
+    },
+    { origin, id, path, method, body },
+  );
+  check(
+    result.status >= 200 && result.status < 300,
+    id + " " + path.split("/").slice(0, 2).join("/") + " HTTP " + result.status,
+  );
+  return result.data;
+}
+async function pool(items, fn, limit = 3) {
+  const queue = [...items],
+    errors = [];
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (queue.length) {
+        const item = queue.shift();
+        try {
+          await fn(item);
+        } catch (e) {
+          errors.push(e);
+          if (fn === start) {
+            queue.length = 0;
+            abort();
+          }
+        }
+      }
+    }),
+  );
+  if (errors.length) throw errors[0];
+}
+const targets = [];
+async function start(id) {
+  check(!aborted, "cancelled");
+  const t = Date.now(),
+    source = "disp:l4rt2-primary";
+  const inv = await request(
+    id,
+    "inventory?refresh=0&contract_version=3&source_id=" +
+      encodeURIComponent(source) +
+      "&profile_id=" +
+      profile,
+  );
+  const d = inv?.displays?.find((x) => (x.desktop_id || x.id) === source);
+  check(
+    d && d.name === "Tank Desktop " + (id - 1000013) && d.policy === "view",
+    id + " unexpected display",
+  );
+  check(!aborted, "cancelled");
+  const lease = await request(id, "control/lease", "POST", {
+    scope: "stream",
+    ttl_sec: 60,
+    channel: "desktop",
+  });
+  const l = { lease_id: lease?.lease_id };
+  check(
+    typeof l.lease_id === "string" && /^[\w-]+$/.test(l.lease_id),
+    "invalid lease",
+  );
+  leases.set(id, l);
+  const renew = () => {
+    l.pending = request(id, "control/keepalive", "POST", {
+      lease_id: l.lease_id,
+    })
+      .then(() => {
+        renewals++;
+        if (!l.done && !aborted) l.timer = setTimeout(renew, 10000);
+      })
+      .catch(() => {
+        log("renew-failed", { id });
+        abort();
+      });
+  };
+  l.timer = setTimeout(renew, 4000 + (id % 5) * 1500);
+  check(!aborted, "cancelled");
+  const now = Date.now();
+  l.started = true;
+  const r = await request(id, "stream/start", "POST", {
+    mode: "desktop",
+    source_id: source,
+    profile,
+    lease_id: l.lease_id,
+    codec_policy: "h264",
+    browser_codecs: {
+      h264: true,
+      h265: false,
+      checked_at_ms: now,
+      valid_until_ms: now + 60000,
+    },
+  });
+  const media = r?.media;
+  check(
+    media?.janus_ws === "/janus-ws" &&
+      Number.isSafeInteger(media.mountpoint_id) &&
+      media.sn?.startsWith("a4b" + id + "c") &&
+      r.result === "started",
+    id + " unexpected stream",
+  );
+  targets.push({
+    device: id,
+    mount: media.mountpoint_id,
+    pin: media.pin ?? "",
+  });
+  log("started", { id, startMs: Date.now() - now, totalMs: Date.now() - t });
+}
+async function stop([id, l]) {
+  l.done = true;
+  clearTimeout(l.timer);
+  await l.pending;
+  try {
+    if (l.started)
+      await request(id, "stream/stop", "POST", {
+        lease_id: l.lease_id,
+        destroy_mountpoint: false,
+      });
+  } finally {
+    await request(id, "control/lease/" + l.lease_id, "DELETE");
+  }
+}
+async function receive() {
+  check(!aborted && targets.length === count, "incomplete start");
+  receiver = spawn("ssh", [...ssh, "~/testtankmedia/tank-receiver"], {
+    windowsHide: true,
+    timeout: (seconds + 45) * 1000,
+  });
+  const closed = once(receiver, "close");
+  receiver.stderr.resume();
+  receiver.stdin.on("error", abort);
+  receiver.stdin.write(
+    JSON.stringify({
+      url: origin.replace(/^https:/, "wss:") + "/janus-ws",
+      seconds,
+      targets,
+    }) + "\n",
+  );
+  let ok = false,
+    baseline;
+  for await (const line of createInterface({ input: receiver.stdout })) {
+    const msg = JSON.parse(line);
+    log(msg.event, { viewers: msg.viewers, ok: msg.ok, renewals });
+    if (msg.event === "ready") baseline = msg.viewers;
+    if (
+      msg.event === "finish" &&
+      msg.ok &&
+      baseline?.length === count &&
+      msg.viewers.length === count
+    ) {
+      const rates = msg.viewers.map((v, i) => {
+        const b = baseline[i];
+        check(
+          v.Device === b.Device && targets.some((t) => t.device === v.Device),
+          "unknown viewer",
+        );
+        return {
+          fps: (v.Frames - b.Frames) / seconds,
+          gaps: v.Gaps - b.Gaps,
+          packets: v.Packets - b.Packets,
+          bytes: v.Bytes - b.Bytes,
+        };
+      });
+      const sum = (k) => rates.reduce((s, x) => s + x[k], 0);
+      log("summary", {
+        count,
+        seconds,
+        minFps: Math.min(...rates.map((x) => x.fps)),
+        meanFps: sum("fps") / count,
+        packets: sum("packets"),
+        gaps: sum("gaps"),
+        mbps: (sum("bytes") * 8) / 1e6 / seconds,
+      });
+      ok = true;
+    }
+  }
+  check(!(await closed)[0] && ok && !aborted, "receiver");
+}
+async function main() {
+  check(
+    Number.isInteger(count) &&
+      count >= 1 &&
+      count <= 15 &&
+      Number.isInteger(seconds) &&
+      seconds >= 10 &&
+      seconds <= 300 &&
+      ["low", "default"].includes(profile),
+    "usage: node screens.mjs count seconds [low|default]",
+  );
+  origin = new URL(env.TANK_LOGIN_URL).origin;
+  check(
+    origin.startsWith("https://") && /^\d{1,5}$/.test(env.TANK_CDP_PORT),
+    "portal or CDP",
+  );
+  const browser = await chromium.connectOverCDP(
+    "http://127.0.0.1:" + env.TANK_CDP_PORT,
+  );
+  page = browser
+    .contexts()
+    .flatMap((c) => c.pages())
+    .find((p) => p.url().startsWith(origin + "/"));
+  check(
+    page &&
+      (await page.evaluate(async () => {
+        const u = await (await fetch("/api/auth/me")).json();
+        return (
+          u.username === "testtankmedia" &&
+          Number(u.org_id) === 1 &&
+          u.role_id === 3
+        );
+      })),
+    "test account required",
+  );
+  check(
+    ["failed", "stopped"].includes((await tank("status")).state),
+    "stand busy",
+  );
+  const group = await tank(
+    "start",
+    "--seconds",
+    String(seconds + 150),
+    "--mode",
+    "screen",
+    "--count",
+    String(count),
+  );
+  check(group.created && /^[a-f0-9]{32}$/.test(group.run_id), "not owner");
+  run = group.run_id;
+  try {
+    const ids = group.devices.map((x) => x.device_id);
+    check(
+      ids.length === count && ids.every((x, i) => x === 1000014 + i),
+      "unexpected inventory",
+    );
+    log("online", { count, profile, seconds });
+    await delay(1200);
+    await pool(ids, start);
+    await receive();
+  } finally {
+    receiver?.stdin.end();
+    try {
+      await pool(leases, stop);
+    } finally {
+      const end = await tank("stop", "--run-id", run);
+      const senders = end.devices.filter(
+        (s) => s.starts === 1 && s.stops === 1 && !s.rejected && s.offline,
+      ).length;
+      log("cleanup", {
+        state: end.state,
+        leases: leases.size,
+        renewals,
+        online: end.online,
+        senders,
+      });
+      if (targets.length === count && !aborted)
+        check(senders === count, "incomplete sender lifecycle");
+      check(
+        end.state === "stopped" && !end.online && !end.streaming,
+        "cleanup incomplete",
+      );
+    }
+  }
+  check(!aborted, "renewal or interrupt");
+}
+main()
+  .then(() => process.exit(0))
+  .catch((e) => {
+    log("failed", { reason: e instanceof Failure ? e.message : e.name });
+    process.exit(1);
+  });

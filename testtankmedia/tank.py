@@ -16,7 +16,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "runs"
 UNIT = "testtankmedia.service"
-CAMERAS = (1, 2, 3)
+MAX_SCREENS = 15
 KEEP = 20
 
 
@@ -26,8 +26,10 @@ class TankError(Exception):
         super().__init__(message)
 
 
-def execute(*args, env=None):
-    result = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, text=True, timeout=25)
+def execute(*args, env=None, stdin=None):
+    result = subprocess.run(
+        args, cwd=ROOT, env=env, input=stdin, capture_output=True, text=True, timeout=25
+    )
     if result.returncode:
         reason = (result.stderr or result.stdout).strip().splitlines()
         raise TankError(f"{args[0]}: {reason[-1][:240] if reason else result.returncode}")
@@ -36,8 +38,8 @@ def execute(*args, env=None):
 
 def inventory():
     names = (ROOT / "inventory").read_text().splitlines()
-    if len(names) != 3 or len(set(names)) != 3:
-        raise TankError("inventory must contain exactly three distinct SN")
+    if not 3 <= len(names) <= MAX_SCREENS or len(set(names)) != len(names):
+        raise TankError("inventory must contain 3 to 15 distinct SN")
     for n, sn in enumerate(names, 1):
         if not re.fullmatch(rf"a4b{1000013 + n}c\d{{5}}d\d{{6}}", sn, flags=re.ASCII):
             raise TankError(f"unexpected testtankmedia identity in slot {n}")
@@ -62,14 +64,20 @@ def doctor():
         if key.is_symlink() or key.stat().st_mode & 0o077:
             raise TankError(f"unsafe key permissions for camera {i}")
         chain = str(folder / "chain.pem")
+        # Only trust the root here. A missing intermediate in the transmitted
+        # chain is otherwise silently supplied by the local issuer bundle.
+        root = execute("openssl", "x509", "-in", str(folder / "issuer.pem"))
         execute(
             "openssl",
             "verify",
-            "-CAfile",
-            str(folder / "issuer.pem"),
+            "-trusted",
+            "/dev/stdin",
+            "-untrusted",
+            chain,
             "-purpose",
             "sslclient",
             chain,
+            stdin=root + "\n",
         )
         identity = execute(
             "openssl",
@@ -87,7 +95,12 @@ def doctor():
         subject = identity.splitlines()[0].removeprefix("subject=").split(",")
         if not {f"CN={sn}", "O=1", f"OU={1000013 + i}"}.issubset(subject):
             raise TankError(f"certificate identity mismatch for camera {i}")
-        execute("python3", "agent.py", str(i), "--offline", "--mode", "both", env=env)
+        if i <= 3:
+            execute("python3", "agent.py", str(i), "--offline", "--mode", "both", env=env)
+        else:
+            import ssl
+
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_cert_chain(chain, key)
         devices.append(
             dict(
                 camera=i,
@@ -173,7 +186,8 @@ def status(expected=None):
     devices = []
     mode = meta.get("mode", "camera")
     channels = ("camera", "screen") if mode == "both" else (mode,)
-    for i in CAMERAS:
+    count = meta.get("count", 3)
+    for i in range(1, count + 1):
         rows = list(events(folder / f"{i}.jsonl"))
         for channel in channels:
             metrics = summarize(
@@ -183,7 +197,9 @@ def status(expected=None):
     online = len({d["device_id"] for d in devices if d["online"]})
     streams = sum(d["streaming"] for d in devices)
     if active:
-        state = "streaming" if streams == len(devices) else "ready" if online == 3 else "starting"
+        state = (
+            "streaming" if streams == len(devices) else "ready" if online == count else "starting"
+        )
     else:
         exit_file = folder / "exit"
         clean = (
@@ -209,32 +225,39 @@ def wait_for(target, timeout, expected):
         time.sleep(0.35)
 
 
-def launch(seconds, mode="camera", camera_profile="default"):
+def launch(seconds, mode="camera", camera_profile="default", count=3):
     import shutil
+
+    if not 1 <= count <= (MAX_SCREENS if mode == "screen" else 3):
+        raise TankError("only screen runs support more than three devices")
 
     if running():
         key = current()
         path = RUNS / key / "meta.json" if key else None
         meta = json.loads(path.read_text()) if path and path.is_file() else {}
         if (
-            meta.get("mode", "camera") != mode
+            meta.get("count", 3) != count
+            or meta.get("mode", "camera") != mode
             or meta.get("camera_profile", "default") != camera_profile
         ):
             raise TankError("running mode differs, stop that run first", 4)
         return key, False
-    _, host = doctor()
+    report, host = doctor()
+    if count > len(report["devices"]):
+        raise TankError("insufficient enrolled identities")
     key = uuid4().hex
     folder = RUNS / key
     folder.mkdir()
     started = datetime.now(UTC)
     meta = dict(
         mode=mode,
+        count=count,
         camera_profile=camera_profile,
         started_at=started.isoformat(timespec="seconds"),
         seconds=seconds,
     )
     (folder / "meta.json").write_text(json.dumps(meta))
-    for file in ("errors.log", "1.jsonl", "2.jsonl", "3.jsonl"):
+    for file in ("errors.log", *(f"{i}.jsonl" for i in range(1, count + 1))):
         (folder / file).touch()
     tmp = RUNS / "current.tmp"
     tmp.write_text(key)
@@ -261,6 +284,7 @@ def launch(seconds, mode="camera", camera_profile="default"):
         str(seconds),
         mode,
         camera_profile,
+        str(count),
     )
     previous = sorted(
         (
@@ -311,6 +335,7 @@ def arguments():
         if action in ("wait", "stop", "status", "logs"):
             cmd.add_argument("--run-id")
         if action == "start":
+            cmd.add_argument("--count", type=bounded(1, MAX_SCREENS), default=3)
             cmd.add_argument("--camera-profile", choices=("low", "default"), default="default")
             cmd.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
             cmd.add_argument("--seconds", type=bounded(10, 3600), default=600)
@@ -321,7 +346,7 @@ def arguments():
             cmd.add_argument("--lines", type=bounded(1, 5000), default=15)
             cmd.add_argument("--follow", action="store_true")
             choice = cmd.add_mutually_exclusive_group()
-            choice.add_argument("--camera", type=int, choices=CAMERAS)
+            choice.add_argument("--camera", type=int, choices=range(1, MAX_SCREENS + 1))
             choice.add_argument("--errors", action="store_true")
     return parser.parse_args()
 
@@ -335,10 +360,11 @@ def run(args: argparse.Namespace) -> dict:
         key = args.run_id or current()
         if not key or not re.fullmatch("[0-9a-f]{32}", key):
             raise TankError("unknown run")
+        count = json.loads((RUNS / key / "meta.json").read_text()).get("count", 3)
         names = (
             ["errors.log"]
             if args.errors
-            else [f"{i}.jsonl" for i in CAMERAS if not args.camera or i == args.camera]
+            else [f"{i}.jsonl" for i in range(1, count + 1) if not args.camera or i == args.camera]
         )
         flags = ["-f"] if args.follow else []
         os.execvp(
@@ -356,7 +382,7 @@ def run(args: argparse.Namespace) -> dict:
         return wait_for(args.target, args.timeout, args.run_id or current())
     with locked():
         if args.action == "start":
-            key, created = launch(args.seconds, args.mode, args.camera_profile)
+            key, created = launch(args.seconds, args.mode, args.camera_profile, args.count)
             if not key:
                 raise TankError("active unit without run ID")
             try:
@@ -391,7 +417,8 @@ def main():
         if "seconds" in result:
             print(
                 f"{result['started_at']}  TTL {result['seconds']}s  "
-                f"MQTT {result['online']}/3  RTP {result['streaming']}/{len(result['devices'])}"
+                f"MQTT {result['online']}/{result.get('count', 3)}  "
+                f"RTP {result['streaming']}/{len(result['devices'])}"
             )
         for device in result["devices"]:
             print(

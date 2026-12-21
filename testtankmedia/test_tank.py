@@ -85,3 +85,17 @@ def test_six_independent_publishers(monkeypatch, workdir):
     assert tank.status(key)["streaming"] == 5
     with pytest.raises(tank.TankError):
         tank.launch(30, "camera")
+
+
+def test_screen_limits(workdir, monkeypatch):
+    monkeypatch.setattr(tank, "ROOT", workdir)
+    monkeypatch.setattr(tank, "running", lambda: False)
+    names = [f"a4b{1000014 + i}c12345d201226" for i in range(16)]
+    (workdir / "inventory").write_text("\n".join(names[:15]))
+    assert len(tank.inventory()) == 15
+    (workdir / "inventory").write_text("\n".join(names))
+    with pytest.raises(tank.TankError):
+        tank.inventory()
+    for mode, count in [("camera", 4), ("both", 4), ("screen", 16), ("screen", 0)]:
+        with pytest.raises(tank.TankError):
+            tank.launch(30, mode, count=count)

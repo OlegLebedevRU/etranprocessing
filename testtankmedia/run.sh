@@ -13,6 +13,9 @@ case "${1:-}" in
   armed) mode=(--arm --seconds "${2:?duration required}" --mode "${3:-camera}" --camera-profile "${4:-default}") ;;
   *) echo "Use offline, presence or armed" >&2; exit 64 ;;
 esac
+count=${5:-3}
+[[ $count =~ ^([1-9]|1[0-5])$ ]] || exit 64
+[[ $count -le 3 || ( $1 == armed && ${3:-} == screen ) ]] || exit 64
 pids=()
 stop() {
   local result=$?
@@ -26,7 +29,7 @@ stop() {
 trap stop EXIT
 trap 'exit 130' INT HUP
 trap 'exit 0' TERM
-for i in 1 2 3; do
+for ((i=1; i<=count; i++)); do
   if [[ -n ${TANK_LOG_DIR:-} ]]; then
     python3 -u agent.py "$i" "${mode[@]}" >> "$TANK_LOG_DIR/$i.jsonl" &
   else
@@ -34,5 +37,5 @@ for i in 1 2 3; do
   fi
   pids+=("$!")
 done
-for _ in 1 2 3; do wait -n; done
+for _ in "${pids[@]}"; do wait -n; done
 pids=()

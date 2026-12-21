@@ -10,3 +10,5 @@ runs/
 camera-host
 SHA256SUMS
 .running
+/tank-receiver
+/.enroll/

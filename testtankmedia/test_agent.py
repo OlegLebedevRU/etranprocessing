@@ -268,3 +268,23 @@ def test_desktop_contract(monkeypatch):
         and stopped["stream_instance_id"] == common["stream_instance_id"]
     )
     assert not desk.active
+
+
+def test_screen_expiry_without_next_command():
+    from desktop import Desktop
+
+    agent = Agent.__new__(Agent)
+    agent.mode = "screen"
+    agent.camera = Mock()
+    agent.desktop = Desktop("test")
+    agent.desktop.active = {"id": "test"}
+    agent.desktop.deadline = 10
+    agent.log = Mock()
+    task = Mock()
+    task.done.return_value = False
+    agent.streams = {"screen": task}
+    agent.tick_streams(10)
+    assert not agent.desktop.active and not agent.streams
+    task.cancel.assert_called_once()
+    agent.log.assert_called_once_with("expired", channel="screen")
+    agent.camera.expire.assert_not_called()

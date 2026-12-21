@@ -61,14 +61,15 @@ class Agent:
         self.mode = mode
         self.desktop = Desktop(sn)
         self.local: Loopback | None = None
-        self.frames = {}
+        self.paths = {}
         if mode != "screen":
             prefix = "cam-low" if camera_profile == "low" else "cam"
-            self.frames["camera"] = read_clip(ROOT / f"{prefix}{index}.h264")
+            self.paths["camera"] = ROOT / f"{prefix}{index}.h264"
         if mode != "camera":
             for profile in DISPLAY_PROFILES:
                 prefix = "screen-low" if profile == "low" else "screen"
-                self.frames[profile] = read_clip(ROOT / f"{prefix}{index}.h264")
+                self.paths[profile] = ROOT / f"{prefix}{1 + (index - 1) % 3}.h264"
+        self.frames = {}
         self.ctx = tls(ROOT / "identity" / sn)
         self.camera = Camera(index, sn, camera_profile)
         self.streams: dict[str, asyncio.Task] = {}
@@ -229,6 +230,11 @@ class Agent:
             current = source.active
             clip = current["descriptor"]["profile_id"] if name == "screen" else name
 
+            if clip not in self.frames:
+                for key in DISPLAY_PROFILES:
+                    self.frames.pop(key, None)
+                self.frames[clip] = read_clip(self.paths[clip])
+
             def permitted():
                 return (
                     self.arm
@@ -252,6 +258,15 @@ class Agent:
                     name == "screen",
                 )
             )
+
+    def tick_streams(self, now):
+        for name, source in (("camera", self.camera), ("screen", self.desktop)):
+            if name == self.mode or self.mode == "both":
+                active = bool(source.active)
+                source.expire(now)
+                if active and not source.active:
+                    self.log("expired", channel=name)
+                self.sync_stream(name, source)
 
     def halt(self):
         self.done = True
@@ -287,13 +302,7 @@ class Agent:
                     and self.subscribed
                     and (not self.local or len(self.local.ready) == 2)
                 ):
-                    for name, source in (("camera", self.camera), ("screen", self.desktop)):
-                        if name in self.frames:
-                            active = bool(source.active)
-                            source.expire(now)
-                            if active and not source.active:
-                                self.log("expired", channel=name)
-                            self.sync_stream(name, source)
+                    self.tick_streams(now)
                     if now >= next_status:
                         self.status()
                         next_status = now + (30000 if self.local else 20000)
@@ -335,13 +344,14 @@ class Agent:
 
 async def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("index", type=int, choices=(1, 2, 3))
+    parser.add_argument("index", type=int, choices=range(1, 16))
     parser.add_argument("--arm", action="store_true")
     parser.add_argument("--seconds", type=int, default=10)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--mode", choices=("camera", "screen", "both"), default="camera")
     parser.add_argument("--camera-profile", choices=("default", "low"), default="default")
     args = parser.parse_args()
+    require(args.index <= 3 or args.mode == "screen")
     require(5 <= args.seconds <= 3600)
     sn = (ROOT / "inventory").read_text().splitlines()[args.index - 1]
     require(sn.isalnum() and sn.isascii())
@@ -349,7 +359,7 @@ async def main():
         args.index, sn, os.environ["CAMERA_HOST"], args.arm, args.mode, args.camera_profile
     )
     if args.offline:
-        agent.log("loaded", frames={k: len(v) for k, v in agent.frames.items()})
+        agent.log("loaded", frames={k: len(read_clip(v)) for k, v in agent.paths.items()})
         return
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, agent.halt)
