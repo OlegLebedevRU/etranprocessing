@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { MediaPath } from "../utils/mediaPath";
+import { MediaPath, RelayEvidence } from "../utils/mediaPath";
 import { DesktopQualityPolicy } from "../utils/desktopQuality";
 import { DecoderQuality } from "../utils/decoderQuality";
 import { interval } from "../utils/videoReceive";
@@ -13,6 +13,34 @@ const frame = (n: number, fps = 10, shown = fps, lost = 0) => ({
   framesReceived: fps * n, displayed: shown * n, totalDecodeTime: 0.002 * fps * n,
   jitterBufferEmittedCount: fps * n, jitterBufferDelay: (lost ? 0.2 : 0.02) * fps * n,
   bytesReceived: n * 120000, codec: "video/H265",
+});
+it("reads ingress and Janus on entry and isolated incidents without polling healthy or stuck streams", async () => {
+  const d = new RelayEvidence(), stop = new AbortController();
+  const read = vi.fn(async () => ({ sn: "test", stream: { state: "running", stream_instance_id: "one" },
+    ingress: { sn: "test", streaming: true, media_state: "live" as const, idle_sec: 0, bytes: 42, rtp_packets: 13 } }));
+  const janus = vi.fn(async () => ({ viewers: 1 }));
+  for (let i = 0; i < 180; i++) {
+    const s = sample(i, i >= 45 && i < 120 || i >= 150 ? 0 : 10);
+    await d.observe(s, i * 1000, "one", stop.signal, read, janus);
+  }
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(janus).toHaveBeenCalledTimes(3);
+  expect(d.snapshot(180000)).toMatchObject({ ingress: { packets: 13 }, janus: { viewers: 1 }, ageSeconds: 29 });
+});
+it("isolates old epochs, missing diagnostics, hidden tabs and abandoned requests", async () => {
+  const d = new RelayEvidence(), stop = new AbortController();
+  const read = vi.fn(async () => ({ sn: "test", stream: { state: "running", stream_instance_id: "other" },
+    ingress: { sn: "test", streaming: true, idle_sec: 0, bytes: 42, rtp_packets: 13 } }));
+  const janus = vi.fn(async () => { throw Error("not available"); });
+  await d.observe({ ...sample(1), visible: false }, 0, "one", stop.signal, read, janus);
+  expect(read).not.toHaveBeenCalled();
+  await d.observe(sample(2), 1000, "one", stop.signal, read, janus);
+  expect(d.snapshot(1000)).toEqual({ ingress: undefined, janus: undefined, at: 1000, ageSeconds: 0 });
+  const late = new RelayEvidence();
+  const pending = late.observe(sample(3), 2000, "one", stop.signal, read, janus);
+  stop.abort();
+  await pending;
+  expect(late.snapshot(3000)).toBeUndefined();
 });
 function sample(n: number, fps = 10, shown = fps, lost = 0) {
   const stats = frame(n, fps, shown, lost);
@@ -29,6 +57,16 @@ it("attributes compositor loss without blaming the network and freezes upward pr
     expect(net.observeTarget(reduced, s.stats, now, false, s.window)).toBeNull();
     if (i <= 3) expect(await d.decide(reduced, s, now, async () => true, m))
       .toEqual(i === 3 ? { kbps: 1000, rasterStep: 1 } : undefined);
+  }
+});
+it("reports residual playout delay without assuming ongoing loss or lowering quality", () => {
+  const p = new MediaPath(), net = new DesktopQualityPolicy();
+  for (let i = 1; i <= 8; i++) {
+    const s = sample(i);
+    const window = { ...s.window!, bufferMs: i < 8 ? 350 : 30 };
+    expect(p.measure(q, { ...s, window }, i * 1000).limit).toBe(i < 8 ? "buffer" : "clear");
+    expect(net.observeTarget(q, s.stats, i * 1000, false, window)).toBeNull();
+    expect(net.pressure).toBeUndefined();
   }
 });
 it("requires sustained viewer loss with delay and cuts rate before sacrificing pixels", () => {

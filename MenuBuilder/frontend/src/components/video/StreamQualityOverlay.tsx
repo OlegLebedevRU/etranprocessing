@@ -7,6 +7,7 @@ import type { MediaPathProfile } from "../../utils/mediaPath";
 const diagnosis: Record<MediaPathProfile["limit"], string> = {
   hidden: "Показ приостановлен", upstream: "Очередь на отправке", network: "Потери и задержка сети",
   decoder: "Перегрузка декодера", display: "Отстаёт показ", source: "Агент заменяет кадры",
+  buffer: "Большая задержка в буфере браузера",
   clear: "Без признаков перегрузки", unknown: "Недостаточно данных",
 };
 const requests = { ...diagnosis, assembly: "Сборка кадра", delay: "Растёт задержка", recover: "Восстановление" };
@@ -53,9 +54,12 @@ export function StreamQualityOverlay({ stream, profile, codec, videoRef, monitor
   }, [stream, profile, codec, videoRef, monitor]);
   const box = path?.viewer.viewport;
   const command = path?.lastRequest;
+  const relay = path?.relay;
   return <div data-testid="stream-quality-overlay" title="Цифровой профиль медиатракта. Прочерк означает отсутствие измерения"
     style={inline ? { whiteSpace: "pre-line", fontSize: 12, lineHeight: 1.6, fontVariantNumeric: "tabular-nums" } : { position: "absolute", top: 10, left: 10, zIndex: 5, pointerEvents: "none", whiteSpace: "pre-line", color: "#fff", background: "rgba(0,0,0,.65)", borderRadius: 5, padding: "5px 8px", fontSize: 11, lineHeight: 1.5, fontVariantNumeric: "tabular-nums" }}>{text}
     {quality?.available && `\nЦель ${quality.requested_kbps === 0 ? "Auto" : quality.requested_kbps ?? "—"} · кодировщик ${quality.applied_kbps ?? "—"} кбит/с${path?.source.fresh === false ? " · данные устарели" : ""}`}
     {path && `\nЗамены ${path.source.replacements?.toFixed(1) ?? "—"}/с · отправка ${path.transport.kbps ?? "—"} кбит/с\n${box ? "Окно " + box.width + "×" + box.height + " · " : ""}${diagnosis[path.limit]}`}
+    {path && ` · RTT ${path.viewer.stats?.rttMs?.toFixed(0) ?? "—"} мс`}
+    {relay && `\nСнимок ${relay.ageSeconds} с назад · ingress ${relay.ingress?.state ?? "—"} · RTP ${relay.ingress?.packets ?? "—"}\nJanus · зрителей ${relay.janus?.viewers ?? "—"} · возраст видео ${relay.janus?.videoAgeMs ?? "—"} мс`}
     {command && `\nЗапрос · ${requests[command.reason]} → ${command.kbps} кбит/с${command.step == null ? "" : " · шаг " + command.step}`}</div>;
 }

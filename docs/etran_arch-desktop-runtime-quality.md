@@ -82,6 +82,34 @@ delay, loss, limiting stage and last accepted request. An accepted request
 can precede the actual encoder change. The coded raster and viewport never
 replace the original coordinate map for input.
 
+### Relay evidence (local pilot)
+
+The shared receiver sample also reads the selected ICE pair's round-trip time
+from the existing WebRTC stats report. This measures the peer connection
+between Janus and this browser. It cannot measure capture-to-screen delay.
+The profile flags a mean jitter buffer delay of at least 200 ms, including
+residual delay after a disruption. This label alone cannot trigger a bitrate
+cut. Declaring network congestion still requires packet loss and supporting
+playout evidence.
+
+The first visible measurement starts a diagnostic snapshot. A new incident
+(freeze, loss with high buffer delay or two consecutive intervals without
+decode or presentation) can request another snapshot after 30 seconds.
+An ongoing incident does not repeat the request. Neither call blocks adaptation.
+
+| Evidence | Source | Validation |
+|---|---|---|
+| Ingress RTP count, state and age | Existing stream/state API, contract v3 and explicit desktop or camera channel | Same running stream instance. Background watch continues to omit the ingress request. |
+| Audience and optional video age | Streaming plugin info for the current mountpoint | Same live peer, matching mountpoint. A missing age stays unknown. |
+
+Both observations are point-in-time samples. The overlay displays their age.
+Missing or late data is never interpreted as an empty mount or a safe network.
+Local changes still require a new check for exactly one viewer. A passive
+desktop viewer can see diagnostics without acquiring write authority. The
+current session owns the observations and discards late results after teardown.
+The snapshot adds a bounded read of the existing authenticated state endpoint
+and one Janus transaction. It creates no timer or persistent profile.
+
 The portal coalesces quality projections over five seconds. Estimate replacement
 rates between distinct reports up to eight seconds apart within the same
 generation and raster. Cached observations contribute no new replacement evidence.

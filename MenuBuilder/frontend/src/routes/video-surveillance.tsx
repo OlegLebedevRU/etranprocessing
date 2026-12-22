@@ -375,19 +375,22 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     return () => { unsubscribe(); stop(); };
   }, [monitor, streamId, isSessionActive]);
   const singleViewer = useCallback(async () => janusClientRef.current?.singleViewer() ?? false, []);
+  const janusInfo = useCallback(async () => janusClientRef.current?.streamInfo(), []);
   const coordinatedSession = coordinatorRef.current.session;
   const runtimeQuality = useDesktopQuality(
-    isSessionActive && (activeStream?.mode === "desktop" || cameraOnly) && activeStream?.stream_instance_id
+    isSessionActive && (activeStream?.mode === "desktop" || activeStream?.descriptor?.source_type === "desktop" || cameraOnly)
+      && activeStream?.stream_instance_id
       && selectedDevice ? {
         device: selectedDevice.device_id,
         lease: coordinatedSession?.leaseId ?? "",
         stream: activeStream.stream_instance_id,
+        channel: cameraOnly ? "camera" : "desktop",
         writerKey: coordinatedSession?.qualityWriterKey,
         publisher: coordinatedSession?.publisherOwned !== false
           && (!cameraOnly || adaptiveQuality)
           && coordinatedSession?.streamInstanceId === activeStream.stream_instance_id
           && !!coordinatedSession?.leaseId,
-      } : null, monitor, singleViewer);
+      } : null, monitor, singleViewer, janusInfo);
 
   const rc = useRemoteControl({
     deviceId: selectedDevice?.device_id ?? null,

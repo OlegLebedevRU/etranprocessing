@@ -18,6 +18,10 @@ describe("media v3 quality policies", () => {
     });
     await getDeviceStreamState(1);
     expect(client.get).toHaveBeenCalledWith("/v1/video/devices/1/stream/state", { params: { contract_version: 3 } });
+    const signal = new AbortController().signal;
+    await getDeviceStreamState(1, "desktop", signal);
+    expect(client.get).toHaveBeenCalledWith("/v1/video/devices/1/stream/state",
+      { params: { contract_version: 3, channel: "desktop" }, signal, timeout: 5000 });
     await createVideoSession(1, 3);
     expect(client.post).toHaveBeenCalledWith("/v1/video/devices/1/session", undefined, { params: { contract_version: 3 } });
   });

@@ -69,6 +69,9 @@ export interface VideoDescriptor {
 }
 
 export interface VideoStatusResponse {
+  fresh_rtp?: boolean | null;
+  transport_connected?: boolean;
+  media_state?: "disconnected" | "stale" | "live" | "unknown";
   streaming: boolean;
   rtp_packets: number;
   bytes: number;
@@ -411,8 +414,9 @@ export async function stopDeviceStream(
   return data;
 }
 
-export async function getDeviceStreamState(deviceId: number): Promise<StreamStateResponse> {
-  const { data } = await client.get<StreamStateResponse>(`/v1/video/devices/${deviceId}/stream/state`, { params: { contract_version: 3 } });
+export async function getDeviceStreamState(deviceId: number, channel?: "desktop" | "camera", signal?: AbortSignal): Promise<StreamStateResponse> {
+  const { data } = await client.get<StreamStateResponse>(`/v1/video/devices/${deviceId}/stream/state`,
+    { params: { contract_version: 3, channel }, ...(signal && { signal, timeout: 5000 }) });
   return data;
 }
 
