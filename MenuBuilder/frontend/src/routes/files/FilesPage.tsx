@@ -1,17 +1,19 @@
-import { onChange, watchChanges, waitForChange } from "../../utils/portalChanges";
-import { useCallback, useEffect, useMemo, useRef, useState, type Key } from "react";
-import { Alert, Badge, Breadcrumb, Button, Card, Col, Empty, Input, Modal, Row, Space, Spin, Table, Tag, Tree, Typography, Upload } from "antd";
-import { ArrowLeftOutlined, ArrowRightOutlined, ArrowUpOutlined, DesktopOutlined, DownloadOutlined, FolderOutlined, HddOutlined, HomeOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
+import { onChange, watchChanges } from "../../utils/portalChanges";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Modal, Space, Spin, Typography } from "antd";
+import { CloseOutlined, FolderOpenOutlined, FullscreenExitOutlined, FullscreenOutlined, HddOutlined, HomeOutlined, LoadingOutlined } from "@ant-design/icons";
+import { TerminalPanel, useTerminalPanel, type Directory } from "../devices/TerminalPanel";
+import { FileBrowser } from "./FileBrowser";
+import { waitForFileState as wait } from "./session";
 import { useSearchParams } from "react-router";
 import { useSession } from "../../session/SessionContext";
-import type { DeviceListItem } from "../../api/devices";
 import { loadDeviceDirectory } from "../../api/deviceDirectory";
-import { fmApi, fmError, fmRetryAfter, fmReason, fmStorage, MAX_FM_BYTES, type FmEntry, type FmOperation, type FmReadiness } from "../../api/fileManager";
-import { fmJoin, fmParent, fmWithinRoot } from "./navigation";
+import { fmApi, fmError, fmRetryAfter, fmReason, fmStorage, MAX_FM_BYTES, type FmEntry, type FmReadiness } from "../../api/fileManager";
+import { fmWithinRoot } from "./navigation";
 import { chooseDownloadTarget, saveVerifiedDownload } from "./saveDownload";
 import "./files.css";
 
-const { Text, Title } = Typography;
+const { Text } = Typography;
 type Active = { device: number; lease: string; abort: AbortController; operation?: string; expiresAt: number };
 type Transfer = { name: string; phase: string; closing: boolean; result?: string };
 
@@ -39,18 +41,6 @@ async function delay(signal: AbortSignal, ms = 700) {
   });
 }
 
-async function wait(api: ReturnType<typeof fmApi>, id: string, signal: AbortSignal, expected: string, timeout = 45000): Promise<FmOperation> {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    signal.throwIfAborted();
-    const result = await api.status(id);
-    if (result.state === expected) return result;
-    if (["failed", "cancelled"].includes(result.state)) throw new Error(result.error_code || "fm_operation_failed");
-    await waitForChange(api.device, ["command","files"], signal, Math.min(3000, deadline - Date.now()));
-  }
-  throw new Error("fm_ack_timeout");
-}
-
 export default function FilesPage() {
   const { user } = useSession();
   const [params] = useSearchParams();
@@ -59,22 +49,20 @@ export default function FilesPage() {
   if (rawTarget !== null && target === undefined) return <Alert type="warning" title="Некорректный номер терминала" />;
   if (!user || ![1, 2, 3, 5].includes(user.role_id ?? 0)) return <Alert type="warning" title="Для файлового менеджера нужны права управления терминалом." />;
   if (typeof user.org_id !== "number" || user.org_id <= 0) return <Alert type="info" title="Выберите организацию для работы с файлами терминала." />;
-  return <TenantFiles key={`${user.org_id}:${target ?? "all"}`} org={user.org_id} target={target} />;
+  return <TenantFiles key={`${user.org_id}:${user.sub}:${user.session_id}:${target ?? "all"}`} org={user.org_id} target={target} />;
 }
 
 function TenantFiles({ org, target }: { org: number; target?: number }) {
-  const [devices, setDevices] = useState<(DeviceListItem & { terminalAddress?: string })[]>([]);
-  const [availability, setAvailability] = useState<Record<number, FmReadiness>>({});
-  const [device, setDevice] = useState<number | undefined>(target);
+  const [directory, setDirectory] = useState<Directory>();
+  const [ready, setReady] = useState<FmReadiness>();
+  const [device, setDevice] = useState<number>();
+  const [roots, setRoots] = useState<string[]>([]);
   useEffect(() => device ? watchChanges(org, device) : undefined, [org, device]);
-  const [roots, setRoots] = useState<Record<number, string[]>>({});
-  const [expanded, setExpanded] = useState<Key[]>([]);
   const [path, setPath] = useState("");
-  const [address, setAddress] = useState("");
   const [entries, setEntries] = useState<FmEntry[]>([]);
   const [offset, setOffset] = useState(0);
   const [more, setMore] = useState(false);
-  const [search, setSearch] = useState("");
+  const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [connected, setConnected] = useState(false);
@@ -83,18 +71,19 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
   const [notice, setNotice] = useState("");
   const [transfer, setTransfer] = useState<Transfer>();
   const [selectedFile, setSelectedFile] = useState<string>();
-  const [history, setHistory] = useState<string[]>([""]);
+  const [history, setHistory] = useState([{ path: "", offset: 0 }]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [drains, setDrains] = useState<Record<number, number>>({});
   const [now, setNow] = useState(Date.now());
-  const view = useRef(crypto.randomUUID());
+  const [view] = useState(() => crypto.randomUUID());
+  const panel = useTerminalPanel(!!transfer);
   const current = useRef<Active | undefined>(undefined);
   const mounted = useRef(true);
   const locked = useRef(false);
   const generation = useRef(0);
   const closing = useRef<Promise<void> | undefined>(undefined);
   const transferRef = useRef(false);
-  const lifetime = useRef(new AbortController());
+  const lifetime = useRef<AbortController | null>(null);
   const selecting = useRef(false);
   const probeAbort = useRef<AbortController | undefined>(undefined);
   const deadlines = useRef<Record<number, number>>({});
@@ -113,16 +102,19 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
     generation.current++;
     probeAbort.current?.abort();
     probeAbort.current = undefined;
-    if (mounted.current && active) setAvailability(old => { const next = {...old}; delete next[active.device]; return next; });
     active?.abort.abort();
-    if (mounted.current) { setConnected(false); setEntries([]); setPath(""); setAddress(""); if (message) setError(message); }
+    if (mounted.current) {
+      setConnected(false); setEntries([]); setPath(""); setRoots([]); setReady(undefined);
+      setSelectedFile(undefined); setPhase("");
+      if (message) setError(message);
+    }
     const work = async () => {
       if (!active) return;
       let until = Math.max(active.expiresAt + 5000, Date.now());
       rememberDrain(active.device, until);
       if (mounted.current) setPhase("Завершаем предыдущий сеанс…");
       try {
-        const stopped = await fmApi(active.device, view.current).signal(active.lease, active.operation ? "cancel" : "stop", active.operation);
+        const stopped = await fmApi(active.device, view).signal(active.lease, active.operation ? "cancel" : "stop", active.operation);
         if (stopped.retry_after_sec !== undefined) {
           until = Date.now() + stopped.retry_after_sec * 1000;
           deadlines.current[active.device] = until;
@@ -135,21 +127,26 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
       rememberDrain(active.device, until);
       while (mounted.current && Date.now() < until) {
         if (mounted.current) setPhase(`Завершаем сеанс: ${Math.ceil((until - Date.now()) / 1000)} с`);
-        try { await delay(lifetime.current.signal, Math.min(500, until - Date.now())); } catch { break; }
+        try { await delay(lifetime.current!.signal, Math.min(500, until - Date.now())); } catch { break; }
       }
     };
     const promise = work().finally(() => { if (closing.current === promise) closing.current = undefined; });
     closing.current = promise;
     return promise;
-  }, [rememberDrain]);
+  }, [rememberDrain, view]);
 
-  const setPending = (value: boolean) => { locked.current = value; if (mounted.current) setBusy(value); };
+  const setPending = (value: boolean) => {
+    // A cancelled read can finish before the concurrent close / drain.
+    if (!value && closing.current) return;
+    locked.current = value;
+    if (mounted.current) setBusy(value);
+  };
   const fail = async (failure: unknown) => {
     const message = fmError(failure);
     if (mounted.current && transferRef.current) setTransfer(t => t && { ...t, closing: true, phase: "Останавливаем операцию…" });
     await close(message);
     if (mounted.current) {
-      setDevice(undefined);
+      setDevice(undefined); setPhase("");
       setTransfer(t => t && { ...t, closing: false, result: message, phase: "Операция завершена с ошибкой" });
     }
   };
@@ -159,38 +156,38 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
     const controller = lifetime.current;
     let refreshing = false;
     let pending: ReturnType<typeof setTimeout> | undefined;
-    const load = async () => {
+    const load = async (manual = false) => {
+      if (!manual && (current.current || locked.current)) return;
       if (refreshing || document.visibilityState !== "visible" || controller.signal.aborted) return;
       clearTimeout(pending);
       pending = undefined;
-      refreshing = true;
+      refreshing = true; setLoading(true);
       try {
         const { devices, settings } = await loadDeviceDirectory(org, "files", controller.signal, target);
         if (controller.signal.aborted) return;
-        setDevices(devices.map(item => ({
-          ...item, terminalAddress: settings.get(item.device_id)?.address || undefined,
-        })));
+        setDirectory({ devices, settings });
         setLoading(false);
         // Inventory only. FM readiness is requested exclusively by select().
       } catch { if (!controller.signal.aborted) { setError("Не удалось обновить список терминалов."); setLoading(false); } }
       finally { refreshing = false; }
     };
-    refreshDevices.current = load;
+    refreshDevices.current = () => load(true);
     const release = watchChanges(org);
     const schedule = () => {
-      if (pending || controller.signal.aborted) return;
+      if (pending || current.current || controller.signal.aborted) return;
       pending = setTimeout(() => {
         pending = undefined;
         if (refreshing) schedule();
         else void load();
-      }, 2000);
+      }, 10000);
     };
     const off = onChange(null, ["presence"], schedule);
-    document.addEventListener("visibilitychange", load);
+    const visible = () => void load();
+    document.addEventListener("visibilitychange", visible);
     void load(); const timer = setInterval(() => void load(), 90000);
     const unload = (event: BeforeUnloadEvent) => { if (current.current || locked.current || transferRef.current) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("beforeunload", unload);
-    return () => { release(); off(); mounted.current = false; controller.abort(); clearInterval(timer); clearTimeout(pending); document.removeEventListener("visibilitychange", load); window.removeEventListener("beforeunload", unload); void close(); };
+    return () => { release(); off(); mounted.current = false; controller.abort(); clearInterval(timer); clearTimeout(pending); document.removeEventListener("visibilitychange", visible); window.removeEventListener("beforeunload", unload); void close(); };
   }, [org, target, close]);
 
   useEffect(() => {
@@ -207,18 +204,12 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
       const active = current.current;
       if (!active || running) return; running = true;
       try {
-        const api = fmApi(active.device, view.current, active.abort.signal);
+        const api = fmApi(active.device, view, active.abort.signal);
         // The server may apply renew even if its response is lost. Keep the worst-case bound.
         active.expiresAt = Math.max(active.expiresAt, Date.now() + 90000);
         const renewed = await api.signal(active.lease, "renew");
-        const deadline = Date.now() + 6000;
-        let applied = false;
-        while (current.current === active && Date.now() < deadline) {
-          const state = await api.status(active.lease);
-          if (state.applied_expires_at && Date.parse(state.applied_expires_at) >= Date.parse(renewed.expires_at)) { applied = true; break; }
-          await waitForChange(active.device, ["command","files"], active.abort.signal, Math.min(1500, deadline - Date.now()));
-        }
-        if (current.current === active && !applied) throw new Error("fm_ack_timeout");
+        await wait(api, active.lease, active.abort.signal, state =>
+          !!state.applied_expires_at && Date.parse(state.applied_expires_at) >= Date.parse(renewed.expires_at), 6000, 1500);
       } catch (failure) {
         if (current.current === active) {
           setPending(true); await fail(failure); setPending(false);
@@ -229,64 +220,67 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
   }, [connected, close]); // Active identity fences every asynchronous callback.
 
   const list = async (active: Active, target: string, pageOffset = 0) => {
-    const api = fmApi(active.device, view.current, active.abort.signal);
+    const api = fmApi(active.device, view, active.abort.signal);
     const result = await api.navigate(active.lease, target, pageOffset);
     if (result.state !== "completed") throw new Error(result.error_code || "fm_path_or_session_failed");
     if (current.current !== active) throw new Error("Cancelled");
     active.operation = undefined;
-    setEntries(result.entries); setPath(target); setAddress(target); setOffset(pageOffset); setMore(result.has_more === true);
+    setEntries(result.entries); setPath(target); setOffset(pageOffset); setMore(result.has_more === true);
     setPhase("Каталог получен");
   };
 
   const browse = async (target: string, pageOffset = 0, historyTarget?: number) => {
     const active = current.current;
     if (!active || locked.current || transferRef.current) return;
-    if (target && !fmWithinRoot(target, roots[active.device] || [])) { setError("Путь вне доступных каталогов терминала."); return; }
-    setPending(true); setError(""); setSelectedFile(undefined);
+    if (target && !fmWithinRoot(target, roots)) { setError("Путь вне доступных каталогов терминала."); return; }
+    setPending(true); setError(""); setPhase("Открываем каталог…"); setSelectedFile(undefined);
     try {
       if (target) await list(active, target, pageOffset);
-      else { setPath(""); setAddress(""); setEntries([]); }
+      else { setPhase("Выберите диск или каталог"); setPath(""); setEntries([]); setOffset(0); setMore(false); }
       if (historyTarget !== undefined) setHistoryIndex(historyTarget);
-      else if (target !== path) { const next = [...history.slice(0, historyIndex + 1), target]; setHistory(next); setHistoryIndex(next.length - 1); }
+      else if (target !== path || pageOffset !== offset) {
+        const next = [...history.slice(0, historyIndex + 1), { path: target, offset: pageOffset }].slice(-64);
+        setHistory(next); setHistoryIndex(next.length - 1);
+      }
     } catch (failure) { if (current.current === active) await fail(failure); }
     finally { setPending(false); }
   };
 
-  const select = async (id?: number, target = "") => {
+  const select = async (id?: number) => {
     if (locked.current || transferRef.current || selecting.current) return;
-    if (id !== undefined && id === current.current?.device) { await browse(target); return; }
+    if (id !== undefined && id === current.current?.device) { await browse(""); return; }
     if (id && (deadlines.current[id] || 0) > Date.now()) return;
     selecting.current = true;
     setPending(true); setError(""); setNotice("");
     try {
       await close();
       if (!mounted.current) return;
-      setDevice(id); setHistory([""]); setHistoryIndex(0); setSelectedFile(undefined);
-      if (!id) { setPhase("Обновляем онлайн-терминалы…"); await refreshDevices.current(); if(mounted.current)setPhase(""); return; }
+      setDevice(id); setHistory([{ path: "", offset: 0 }]); setOffset(0); setMore(false); setHistoryIndex(0); setSelectedFile(undefined);
+      if (!id) {
+        setPhase("Обновляем онлайн-терминалы…");
+        await refreshDevices.current();
+        if (mounted.current) setPhase("");
+        return;
+      }
       const selection = generation.current;
       const controller = new AbortController(); probeAbort.current = controller;
-      const signal = AbortSignal.any([lifetime.current.signal, controller.signal]);
-      const api = fmApi(id, view.current, signal);
+      const signal = AbortSignal.any([lifetime.current!.signal, controller.signal]);
+      const api = fmApi(id, view, signal);
       setPhase("Проверяем доступность агента…");
       const ready = await api.probe(crypto.randomUUID());
       if (!mounted.current || generation.current !== selection || signal.aborted) return;
-      setAvailability(old => ({ ...old, [id]: ready }));
-      if (!ready.available) { setError(fmReason[ready.state] || "Агент недоступен"); return; }
+      setReady(ready);
+      if (!ready.available) { setPhase(""); setError(fmReason[ready.state] || "Агент недоступен"); return; }
       setPhase("Подключаемся к терминалу…");
       const session = await api.start(ready.request_id);
       const active: Active = { device: id, lease: session.lease_id, abort: new AbortController(), expiresAt: Date.now() + 90000 };
-      if (!mounted.current || generation.current !== selection || signal.aborted) { void fmApi(id, view.current).signal(session.lease_id, "stop").catch(() => {}); return; }
+      if (!mounted.current || generation.current !== selection || signal.aborted) { void fmApi(id, view).signal(session.lease_id, "stop").catch(() => {}); return; }
       current.current = active;
-      const status = await wait(fmApi(id, view.current, active.abort.signal), active.lease, active.abort.signal, "active", 10000);
+      const status = await wait(fmApi(id, view, active.abort.signal), active.lease, active.abort.signal, "active", 10000);
       if (current.current !== active) return;
-      const available = status.roots || [];
-      setRoots(old => ({ ...old, [id]: available })); setConnected(true);
-      setExpanded(old => old.includes(`t:${id}`) ? old : [...old, `t:${id}`]);
+      setRoots(status.roots || []); setConnected(true);
+      panel.collapseMobile();
       setPhase("Сеанс активен. Выберите диск или доступный каталог.");
-      if (target) {
-        if (!fmWithinRoot(target, available)) throw new Error("fm_path_denied");
-        await list(active, target); setHistory(["", target]); setHistoryIndex(1);
-      }
     } catch (failure) {
       if (id) rememberDrain(id, Date.now() + fmRetryAfter(failure) * 1000);
       if (mounted.current) await fail(failure);
@@ -310,7 +304,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
         return;
       }
       const signal = AbortSignal.any([active.abort.signal, AbortSignal.timeout(90000)]);
-      const api = fmApi(active.device, view.current, signal);
+      const api = fmApi(active.device, view, signal);
       const operation = await api.create(active.lease, kind, target); active.operation = operation.id;
       if (kind === "upload" && file) {
         const sha = await digest(file, signal); const grant = await api.manifest(operation.id, file.size, sha);
@@ -319,8 +313,16 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
         active.operation = undefined;
         if (current.current !== active) return;
         step("Файл записан. Обновляем каталог…");
-        try { await list(active, path); setSelectedFile(file.name); }
-        catch { await close(); if (mounted.current) setNotice("Файл записан, но список не обновлён. Сеанс завершён; файл повторно загружать не нужно."); }
+        try { await list(active, path, offset); setSelectedFile(file.name); }
+        catch {
+          if (current.current !== active) return;
+          await close();
+          if (mounted.current) {
+            setTransfer(undefined); transferRef.current = false; setDevice(undefined); setPhase("");
+            setNotice("Файл записан, но список не обновлён. Сеанс завершён. Повторная загрузка не нужна.");
+          }
+          return;
+        }
       } else {
         const source = await wait(api, operation.id, signal, "verifying"); const grant = await api.download(operation.id);
         step("Получение и проверка файла…");
@@ -331,7 +333,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
           const { done, value } = await reader.read(); if (done) break;
           size += value.byteLength;
           if (size > MAX_FM_BYTES || size > (source.size_bytes ?? 0)) { await reader.cancel(); throw new Error("fm_integrity_failed"); }
-          chunks.push(new Uint8Array(value));
+          chunks.push(value.buffer instanceof ArrayBuffer ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : value.slice());
         }
         const blob = new Blob(chunks); const sha = await digest(blob, signal);
         if (size !== source.size_bytes || sha !== source.sha256) throw new Error("fm_integrity_failed");
@@ -355,98 +357,80 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
     setTransfer(old => old && { ...old, closing: true, phase: "Останавливаем операцию…" });
     setPending(true);
     await close("Операция отменена. Если запись уже началась, её результат нужно проверить после восстановления сеанса.");
+    if (mounted.current) { setPhase(""); setDevice(undefined); }
     if (mounted.current) setTransfer(old => old && { ...old, closing: false, result: "Сеанс завершён. При неопределённом результате записи новая передача будет недоступна до проверки состояния." });
     setPending(false);
   };
 
-  const selectedRoot = (device && roots[device]?.find(root => fmWithinRoot(path, [root]))) || "";
-  const treeData = useMemo(() => [{ key: "all", title: "Обзор парка", icon: <HomeOutlined />, isLeaf: true }, ...devices.filter(item => `${item.device_id} ${item.description || ""} ${item.terminalAddress || ""}`.toLowerCase().includes(search.toLowerCase())).map(item => {
-    const ready = availability[item.device_id];
-    const remaining = Math.max(0, Math.ceil(((drains[item.device_id] || 0) - now) / 1000));
-    const status = remaining ? `Завершение ${remaining} с` : ready ? (fmReason[ready.state] || ready.state) : "Проверка при подключении";
-    const usable = ready?.available && ready.compatible && ready.mqtt_available && !remaining;
-    return {
-      key: `t:${item.device_id}`, icon: <DesktopOutlined />, isLeaf: false,
-      title: <span style={{ display: "block", maxWidth: "100%" }}>
-        <span title={status}><strong>{item.device_id}</strong> <span role="img" aria-label={status}><Badge status={usable ? "success" : remaining ? "processing" : ready ? "warning" : "default"} /></span></span>
-        {item.terminalAddress && <Text type="secondary" title={item.terminalAddress} style={{ display: "block", paddingLeft: 12, fontSize: 11, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.terminalAddress}</Text>}
-        {!usable && <Text type="secondary" style={{ display: "block", fontSize: 11 }}>{status}</Text>}
-      </span>,
-      disabled: remaining > 0,
-      children: roots[item.device_id]?.map(root => ({ key: `d:${item.device_id}:${root}`, title: root, icon: <HddOutlined />, isLeaf: true })),
-    };
-  })], [devices, search, availability, drains, now, roots]);
-  const onNode = (key: string) => {
-    if (key === "all") void select();
-    else if (key.startsWith("t:")) void select(Number(key.slice(2)));
-    else if (key.startsWith("d:")) { const separator = key.indexOf(":", 2); void select(Number(key.slice(2, separator)), key.slice(separator + 1)); }
-  };
-  const navigationDisabled = busy || !!transfer;
-  const localRoots = device ? roots[device] || [] : [];
-  const crumbs = [{ title: "Обзор парка", onClick: () => { if (!navigationDisabled) void select(); } }, ...(device ? [{ title: String(device), onClick: () => { if (!navigationDisabled) void browse(""); } }] : []), ...(path ? [{ title: path }] : [])];
+  useEffect(() => {
+    if (!full || transfer) return;
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setFull(false); };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [full, transfer]);
 
-  return <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-    <Title level={3} style={{ margin: 0 }}>Файловый менеджер</Title>
-    <Text type="secondary">Выберите терминал и диск. На время работы файловый менеджер занимает общую сессию с консолью и видео.</Text>
-    {error && <Alert type="error" title={error} showIcon closable onClose={() => setError("")} />}
-    {target && availability[target] && !availability[target].available && <Alert type="info" showIcon title={fmReason[availability[target].state] || "Файловый менеджер недоступен"} />}
-    {notice && <Alert type="info" title={notice} showIcon closable onClose={() => setNotice("")} />}
-    <Row gutter={[16, 16]} style={{ width: "100%", margin: 0 }}>
-      <Col xs={24} md={{ flex: "232px" }} style={{ minWidth: 0 }}>
-        <Card title="Терминалы и диски" size="small" style={{ minHeight: 520 }} loading={loading}>
-          <Input.Search aria-label="Поиск терминала" placeholder="Номер или адрес" value={search} onChange={event => setSearch(event.target.value)} disabled={navigationDisabled} style={{ marginBottom: 16 }} />
-          {!devices.length ? <Empty description="Нет онлайн-терминалов" /> : <Tree className="fm-tree" blockNode showIcon showLine={{ showLeafIcon: false }} disabled={navigationDisabled}
-            treeData={treeData} expandedKeys={expanded} selectedKeys={[device ? selectedRoot ? `d:${device}:${selectedRoot}` : `t:${device}` : "all"]}
-            onSelect={keys => { if (keys[0] !== undefined) onNode(String(keys[0])); }}
-            onExpand={(keys, info) => { setExpanded(keys); if (info.expanded && String(info.node.key).startsWith("t:")) onNode(String(info.node.key)); }} />}
-        </Card>
-      </Col>
-      <Col xs={24} md={{ flex: "1" }} style={{ minWidth: 0 }}>
-        <Card size="small" style={{ minHeight: 520 }} title={<Breadcrumb items={crumbs} />} extra={connected && <Tag color="blue">Монопольный сеанс</Tag>}>
-          <Space wrap style={{ marginBottom: 16 }}>
-            {device && !connected && <Button type="primary" disabled={navigationDisabled || !devices.some(item => item.device_id === device)} onClick={() => void select(device)}>Подключиться к терминалу {device}</Button>}
-            <Button aria-label="Назад" icon={<ArrowLeftOutlined />} disabled={navigationDisabled || !connected || historyIndex === 0} onClick={() => void browse(history[historyIndex - 1], 0, historyIndex - 1)} />
-            <Button aria-label="Вперёд" icon={<ArrowRightOutlined />} disabled={navigationDisabled || !connected || historyIndex >= history.length - 1} onClick={() => void browse(history[historyIndex + 1], 0, historyIndex + 1)} />
-            <Button aria-label="Вверх" icon={<ArrowUpOutlined />} disabled={navigationDisabled || !connected || !path} onClick={() => void browse(fmParent(path, localRoots))} />
-            <Input aria-label="Путь к каталогу" value={address} placeholder="Выберите диск" disabled={navigationDisabled || !connected} onChange={event => setAddress(event.target.value)} onPressEnter={() => void browse(address)} style={{ width: 280, maxWidth: "100%" }} />
-            <Button aria-label="Обновить каталог" icon={<ReloadOutlined />} disabled={navigationDisabled || !connected || !path} onClick={() => void browse(path, offset)} />
-            <Upload showUploadList={false} disabled={navigationDisabled || !connected || !path || availability[device || 0]?.write_available === false}
-              beforeUpload={file => { void transferFile("upload", fmJoin(path, file.name), file); return false; }}>
-              <Button icon={<UploadOutlined />} disabled={navigationDisabled || !connected || !path || availability[device || 0]?.write_available === false}>Загрузить файл</Button>
-            </Upload>
-            {connected && <Button disabled={navigationDisabled} onClick={() => void select()}>Завершить сеанс</Button>}
-          </Space>
-          {!connected ? busy ? <Empty description={phase} /> : <Table<DeviceListItem> size="small" rowKey="device_id" pagination={{ pageSize: 20 }} dataSource={devices}
-            locale={{ emptyText: "Нет онлайн-терминалов" }} columns={[
-              { title: "Терминал", dataIndex: "device_id", render: (id: number) => <Button type="link" icon={<DesktopOutlined />} disabled={navigationDisabled || (drains[id] || 0) > now} onClick={() => void select(id)}>{id}</Button> },
-              { title: "Название", dataIndex: "description" },
-              { title: "Файловый менеджер", render: (_, item) => availability[item.device_id] ? fmReason[availability[item.device_id].state] || availability[item.device_id].state : fmReason.unchecked },
-            ]} /> : !path ? <Space orientation="vertical">
-            {localRoots.length ? localRoots.map(root => <Button key={root} icon={<HddOutlined />} disabled={navigationDisabled} onClick={() => void browse(root)}>{root}</Button>) : <Empty description="Нет доступных дисков или каталогов" />}
-          </Space> : <>
-            <Table<FmEntry> size="small" style={{ maxWidth: 560 }} tableLayout="fixed" scroll={{ x: 520 }} rowKey="name" dataSource={entries} loading={busy && !transfer} pagination={false}
-              rowSelection={{ type: "radio", selectedRowKeys: selectedFile ? [selectedFile] : [], onChange: keys => setSelectedFile(String(keys[0] || "")), getCheckboxProps: () => ({ disabled: navigationDisabled }) }}
-              onRow={item => ({ style: { cursor: item.directory && !navigationDisabled ? "pointer" : undefined }, onDoubleClick: () => { if (item.directory && !navigationDisabled) void browse(fmJoin(path, item.name)); }, onKeyDown: event => { if (event.key === "Enter" && item.directory && !navigationDisabled) void browse(fmJoin(path, item.name)); }, tabIndex: navigationDisabled ? -1 : 0 })}
-              columns={[
-                { title: "Имя", dataIndex: "name", width: 260, ellipsis: true, render: (name: string, item: FmEntry) => <span title={name} style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.directory && <FolderOutlined style={{ marginRight: 8 }} />}{name}</span> },
-                { title: "Размер", dataIndex: "size_bytes", width: 100, align: "right", render: (size: number, item: FmEntry) => item.directory ? "—" : `${size.toLocaleString()} байт` },
-                { title: "", key: "actions", width: 128, render: (_, item) => !item.directory && <Button icon={<DownloadOutlined />} disabled={navigationDisabled || item.size_bytes > MAX_FM_BYTES} onClick={() => void transferFile("download", fmJoin(path, item.name))}>Скачать</Button> },
-              ]} />
-            <Space style={{ marginTop: 12 }}>
-              <Button disabled={navigationDisabled || offset === 0} onClick={() => void browse(path, Math.max(0, offset - 64))}>Предыдущая страница</Button>
-              <Text>{entries.length ? offset + 1 : 0}–{offset + entries.length}</Text>
-              <Button disabled={navigationDisabled || !more} onClick={() => void browse(path, offset + 64)}>Следующая страница</Button>
-            </Space>
-          </>}
-          <div role="status" style={{ marginTop: 16 }}><Text type="secondary">{phase}</Text></div>
-        </Card>
-      </Col>
-    </Row>
+  const disabled = busy || !!transfer;
+  const unavailable = (item: Directory["devices"][number]) =>
+    !!item.is_blocked || directory?.settings.get(item.device_id)?.is_active === false || (drains[item.device_id] || 0) > now;
+  const direct = directory?.devices.find(d => d.device_id === target);
+  const end = () => { panel.show(true); void select(); };
+  const travel = (index: number) => {
+    const location = history[index];
+    if (location) void browse(location.path, location.offset, index);
+  };
+
+  return <>
+    <div className="console-page fm" data-full={full}>
+      <div className="cp-bar fm-head">
+        {panel.toggle}
+        <strong>Файлы{device && ` · ${device}`}</strong>
+        {connected && <span className="cp-state"><i data-online="true" />Монопольный сеанс</span>}
+        <div className="fm-actions">
+          {connected && <button disabled={disabled} onClick={end} title="Завершить сеанс" aria-label="Завершить сеанс">
+            <CloseOutlined /><span className="fm-wide">Завершить сеанс</span>
+          </button>}
+          <button onClick={() => setFull(!full)} title={full ? "Свернуть (Esc)" : "На весь экран"}>
+            {full ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+          </button>
+        </div>
+      </div>
+      {(error || notice) && <div role="alert" className="fm-notice">
+        {error || notice}<button aria-label="Скрыть сообщение" onClick={() => { setError(""); setNotice(""); }}><CloseOutlined /></button>
+      </div>}
+      <div className="cp-body">
+        <TerminalPanel panel={panel} directory={directory} loading={loading} selected={device} disabled={disabled}
+          reload={() => void refreshDevices.current()} select={select} unavailable={unavailable}
+          badge={id => (drains[id] || 0) > now ? "Завершение" : id === device && connected ? "Подключён" : ""}
+          home={<button role="treeitem" className="fm-home" aria-current={!device} disabled={disabled} onClick={end}><HomeOutlined />Обзор парка</button>}
+          drives={connected && roots.map(root => <button key={root} role="treeitem" aria-level={2} className="fm-drive"
+            aria-current={fmWithinRoot(path, [root])} disabled={disabled} onClick={() => void browse(root)}><HddOutlined />{root}</button>)} />
+        <section aria-label="Файловый менеджер">
+          {!connected ? <div className="cp-intro fm-intro">
+            {busy ? <LoadingOutlined /> : <FolderOpenOutlined />}
+            <h2>{busy ? "Подождите…" : target ? `Терминал ${target}` : "Открыть файлы терминала"}</h2>
+            {!busy && <>
+              <p>{target ? direct ? directory?.settings.get(target)?.address || direct.sn : loading ? "Поиск терминала…" : "Терминал недоступен"
+                : "Найдите терминал по номеру, SN, названию или адресу. Выберите его в списке, чтобы подключиться."}</p>
+              {target ? <button disabled={!direct || unavailable(direct)} onClick={() => void select(target)}>Подключиться</button>
+                : <button onClick={panel.find}>Найти терминал <kbd>Ctrl K</kbd></button>}
+              <p>Пока вы работаете с файлами, консоль и трансляции этого терминала недоступны.</p>
+            </>}
+          </div> : <FileBrowser path={path} roots={roots} entries={entries} offset={offset} more={more} disabled={disabled}
+            writable={ready?.write_available === true} browse={browse} transfer={transferFile}
+            selected={selectedFile} select={setSelectedFile}
+            back={historyIndex > 0 ? () => travel(historyIndex - 1) : undefined}
+            forward={historyIndex + 1 < history.length ? () => travel(historyIndex + 1) : undefined} />}
+          <div className="fm-status"><span role="status">{phase || "Нет активного сеанса"}</span>
+            {connected && <span>{ready?.write_available ? "До 64 МиБ · без перезаписи" : "Только чтение"}</span>}
+          </div>
+        </section>
+      </div>
+    </div>
     <Modal open={!!transfer} title={transfer?.name} closable={false} keyboard={false} maskClosable={false}
       footer={transfer?.result ? <Button type="primary" onClick={() => { setTransfer(undefined); transferRef.current = false; }}>Понятно</Button> : <Button danger disabled={transfer?.closing} onClick={() => void cancelTransfer()}>Отменить операцию</Button>}>
       <Space orientation="vertical">{!transfer?.result && <Spin />}<Text>{transfer?.phase}</Text>
         {transfer?.result ? <Alert type="warning" title={transfer.result} /> : <Text type="secondary">Навигация недоступна до завершения передачи и проверки результата.</Text>}
       </Space>
     </Modal>
-  </Space>;
+  </>;
 }

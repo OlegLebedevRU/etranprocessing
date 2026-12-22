@@ -28,7 +28,7 @@ export function fmApi(device: number, view: string, signal?: AbortSignal) {
     start: async (readiness_probe_id?: string) => (await client.post<{ lease_id: string; expires_at: string }>(`${base}/sessions`, {readiness_probe_id}, options)).data,
     navigate: async (lease: string, path: string, offset = 0) =>
       (await client.post<FmOperation>(`${base}/sessions/${lease}/navigation`, {path, offset}, options)).data,
-    status: async (id: string) => (await client.get<FmOperation>(`${base}/operations/${id}`, options)).data,
+    status: async (id: string, scope = signal) => (await client.get<FmOperation>(`${base}/operations/${id}`, { ...options, signal: scope })).data,
     create: async (lease_id: string, kind: "upload" | "download", path: string) =>
       (await client.post<FmOperation>(`${base}/operations`, { id: crypto.randomUUID(), lease_id, kind, path }, options)).data,
     signal: async (lease: string, action: "renew" | "stop" | "cancel", operation_id?: string) =>

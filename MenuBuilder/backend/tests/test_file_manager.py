@@ -1,9 +1,11 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy.dialects import postgresql
 
 from app.routers import file_manager as fm
@@ -77,6 +79,58 @@ async def test_readiness_requires_mqtt_and_pb_heartbeat():
 
 
 @pytest.mark.anyio
+async def test_readiness_overlaps_checks_after_releasing_db(monkeypatch):
+    db = AsyncMock()
+    gate = asyncio.Barrier(2)
+
+    async def pb(target, path, headers):
+        db.rollback.assert_awaited_once()
+        await gate.wait()
+        return {"available": True, "state": "ready"}
+
+    async def iot(device, org):
+        db.rollback.assert_awaited_once()
+        assert (device, org) == (10, 7)
+        await gate.wait()
+        return {"connection": {"svc_connect": True, "is_svc_available": True}}
+
+    monkeypatch.setattr(fm, "upstream", pb)
+    monkeypatch.setattr(fm.iot_client, "get_console_device", iot)
+    db.scalar.return_value = SimpleNamespace(org_id=7)
+    user = {"org_id": 7, "sub": "fixture", "role": "user", "session_id": "test"}
+    async with asyncio.timeout(2):
+        result = await fm.readiness(10, Response(), uuid4(), user, db)
+    assert result["available"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["status", "stop", "cancel", "renew"])
+async def test_release_read_only_transactions_before_network(action, monkeypatch):
+    db = AsyncMock()
+    lease = uuid4()
+    user = {"org_id": 7, "sub": "fixture", "role": "user", "session_id": "test"}
+
+    async def request(target, path, headers, body=None):
+        if action == "renew":
+            db.rollback.assert_not_awaited()
+        else:
+            db.rollback.assert_awaited_once()
+        return {"device_id": 10, "lease_id": str(lease), "stopped": True}
+
+    monkeypatch.setattr(fm, "upstream", request)
+    verify = AsyncMock(return_value=SimpleNamespace(org_id=7))
+    monkeypatch.setattr(fm, "_verify_device_access", verify)
+    if action == "status":
+        await fm.status(10, uuid4(), Response(), uuid4(), user, db)
+    else:
+        body = fm.SignalBody(
+            action=action, operation_id=uuid4() if action == "cancel" else None
+        )
+        await fm.signal(10, lease, body, uuid4(), user, db)
+        assert verify.await_args.kwargs["require_active"] == (action == "renew")
+
+
+@pytest.mark.anyio
 async def test_start_registers_pb_before_mqtt_signal_and_stops_on_failure():
     terminal = type("Terminal", (), {"org_id": 7})()
     calls = []
@@ -114,6 +168,7 @@ async def test_start_registers_pb_before_mqtt_signal_and_stops_on_failure():
 
 def test_v1_listing_and_unconfirmed_close_are_rejected():
     from pydantic import ValidationError
+
     with pytest.raises(ValidationError):
         fm.OperationBody(id=uuid4(), lease_id=uuid4(), kind="list", path="C:\\")
     with pytest.raises(ValidationError):
