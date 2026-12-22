@@ -36,7 +36,10 @@
 /* Allow ordinary frames through. Bound both datagram overhead and payload
  * during a microburst, independently for each Janus receive socket. */
 #define RTP_WINDOW_US             1000
-#define RTP_WINDOW_PACKETS        40
+/* Leave room for three windows on a 212992-byte Janus socket.
+ * Tank's 1192-byte RTP packets charged 2304 bytes each on the test host.
+ * This is a burst budget, not a guarantee about kernel packet accounting. */
+#define RTP_WINDOW_PACKETS        30
 #define RTP_WINDOW_BYTES          (48 * 1024)
 #define MAX_RTP_PAYLOAD_SIZE      65507          /* Max UDP payload */
 
