@@ -21,7 +21,7 @@ const env = process.env,
     control || ["motion", "paced"].includes(workload) ? "default" : workload,
   visible = Number(process.argv[5] ?? 0),
   remoteCount = count - visible;
-let preview;
+let preview, finalInput;
 const ssh = [
   "-T",
   "-o",
@@ -333,6 +333,7 @@ async function receive() {
         msg.event,
       );
       log("input", metrics);
+      if (msg.event === "finish") finalInput = metrics;
       check(
         !metrics.failed &&
           (msg.event !== "finish" ||
@@ -472,22 +473,20 @@ async function main() {
       const senders = end.devices.filter(
         (s) => s.starts === 1 && s.stops === 1 && !s.rejected && s.offline,
       ).length;
+      const inputCounts = control
+        ? {
+            received: end.devices.reduce((s, d) => s + (d.pointer_move || 0), 0),
+            clicks: end.devices.reduce((s, d) => s + (d.mouse_click || 0), 0),
+            keys: end.devices.reduce((s, d) => s + (d.key_event || 0), 0),
+          }
+        : {};
       log("cleanup", {
         state: end.state,
         leases: leases.size,
         renewals,
         online: end.online,
         senders,
-        ...(control
-          ? {
-              received: end.devices.reduce(
-                (s, d) => s + (d.pointer_move || 0),
-                0,
-              ),
-              clicks: end.devices.reduce((s, d) => s + (d.mouse_click || 0), 0),
-              keys: end.devices.reduce((s, d) => s + (d.key_event || 0), 0),
-            }
-          : {}),
+        ...inputCounts,
       });
       if (targets.length === count && !aborted)
         check(senders === count, "incomplete sender lifecycle");
@@ -495,6 +494,13 @@ async function main() {
         end.state === "stopped" && !end.online && !end.streaming,
         "cleanup incomplete",
       );
+      if (finalInput && !finalInput.failed)
+        check(
+          finalInput.clicks === inputCounts.clicks &&
+            finalInput.keys === inputCounts.keys &&
+            end.devices.every((d) => (d.key_event || 0) % 2 === 0),
+          "input counts mismatch",
+        );
     }
   }
   check(!aborted, "renewal or interrupt");
