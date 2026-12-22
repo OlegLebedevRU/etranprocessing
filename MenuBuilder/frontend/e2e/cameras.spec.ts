@@ -607,3 +607,94 @@ test("camera catalog starts the selected camera from either view", async ({ page
   await camera.click();
   await expect.poll(() => posts.filter(p => p.path.endsWith("/admission/prepare")).length).toBe(1);
 });
+
+test("camera wall opens only by request and starts each selected camera once without input", async ({ page }) => {
+  const posts = await cameraPortal(page, { native: true, playing: true });
+  await page.goto("/cameras");
+  await expect(page.getByRole("listitem").filter({ hasText: "Вход" })).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByLabel("Поиск камеры")).toBeFocused();
+  await page.getByLabel("Поиск камеры").fill("Вход");
+  await page.getByRole("button", { name: /Видеостена/ }).click();
+  await expect(page.getByLabel("Поиск камер", { exact: true })).toHaveValue("Вход");
+  expect(posts).toHaveLength(0);
+  const camera = page.locator(".dw-pc").filter({ hasText: "4619" });
+  await camera.click();
+  await expect.poll(() => posts.filter(p => p.path.endsWith("/stream/start")).length).toBe(1);
+  await camera.click();
+  const starts = posts.filter(p => p.path.endsWith("/stream/start"));
+  expect(starts).toHaveLength(1);
+  expect(starts[0].body).toMatchObject({ mode: "camera", source_id: "cam:ip000001", profile: "low", camera_admission_ticket: "opaque-ready" });
+  expect(posts.filter(p => p.path.endsWith("/control/lease"))).toHaveLength(1);
+  expect(posts.some(p => p.path.includes("/input") || p.path.includes("/scope"))).toBe(false);
+  await page.getByTitle("Закрыть стену").click();
+  await page.getByText("Продолжить просмотр").click();
+  await page.getByTitle("Остановить камеру 4619").click();
+  await expect(page.locator(".dw-layout article")).toHaveCount(0);
+  expect(posts.filter(p => p.path.endsWith("/stream/stop"))).toHaveLength(1);
+  await page.getByTitle("Закрыть стену").click();
+  await expect(page.getByLabel("Поиск камеры")).toHaveValue("Вход");
+});
+
+test("camera wall cancels pending inventory before any admission or lease", async ({ page }) => {
+  let gate = Promise.resolve();
+  const posts = await cameraPortal(page, { native: true, inventoryGate: () => gate });
+  await page.goto("/cameras?wall=1");
+  let release!: () => void;
+  gate = new Promise<void>(resolve => { release = resolve; });
+  const inventory = page.waitForRequest(r => r.url().includes("/inventory"));
+  await page.locator(".dw-pc").first().click();
+  await inventory;
+  await page.getByTitle("Остановить камеру 4619").click();
+  await expect(page.locator(".dw-layout article")).toHaveCount(0);
+  release();
+  await page.waitForLoadState("networkidle");
+  expect(posts).toHaveLength(0);
+});
+
+test("viewer cannot open an operator wall by URL", async ({ page }) => {
+  const posts = await cameraPortal(page, { native: true, viewer: true });
+  await page.goto("/cameras?wall=1");
+  await expect(page.getByLabel("Поиск камеры")).toBeVisible();
+  await expect(page.locator(".dw-stage")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Видеостена/ })).toHaveCount(0);
+  expect(posts).toHaveLength(0);
+});
+
+test("wall queues four cameras, limits parallel admission and cancels all on exit", async ({ page }) => {
+  let gate = Promise.resolve();
+  const posts = await cameraPortal(page, { native: true, inventoryGate: () => gate });
+  await page.route("**/internal/v1/devices**", route => route.fulfill({ json: {
+    items: Array.from({ length: 5 }, (_, i) => ({
+      device_id: 710 + i, sn: "fixture-wall-" + i, connection: { last_checked_result: true },
+      device_tags: [{ tag: "sys", value: "ESP32" }, { tag: "camera", value: "openipc" }],
+    })), pages: 1, total: 5, stats: {},
+  } }));
+  let inventory = 0;
+  page.on("request", r => { if (r.url().includes("/inventory")) inventory++; });
+  await page.goto("/cameras?wall=1");
+  let release!: () => void;
+  gate = new Promise<void>(resolve => { release = resolve; });
+  const list = page.locator(".dw-pc");
+  await expect(list).toHaveCount(5);
+  for (let i = 0; i < 5; i++) await list.nth(i).click();
+  await expect(page.locator(".dw-layout article")).toHaveCount(4);
+  await expect(page.locator(".dw-note")).toContainText("заняты");
+  await expect.poll(() => inventory).toBe(2);
+  await page.keyboard.press("2");
+  await expect(page.locator("article[data-main=true]")).toContainText("711");
+  await page.keyboard.press("0");
+  await page.getByTitle("Поменять местами").first().click();
+  await page.locator(".dw-picture").nth(2).click();
+  await expect(page.locator(".dw-layout article").first()).toContainText("712");
+  await page.getByTitle("Остановить камеру 713").click();
+  await expect(page.locator(".dw-note")).toHaveCount(0);
+  await expect(page.locator(".dw-layout article")).toHaveCount(3);
+  await page.getByTitle("Закрыть стену").click();
+  await page.getByText("Остановить все").click();
+  await expect(page.getByLabel("Поиск камеры")).toBeVisible();
+  release();
+  await page.waitForLoadState("networkidle");
+  expect(inventory).toBe(2);
+  expect(posts).toHaveLength(0);
+});

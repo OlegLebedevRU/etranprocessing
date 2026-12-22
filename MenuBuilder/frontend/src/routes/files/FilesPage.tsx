@@ -209,7 +209,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
         active.expiresAt = Math.max(active.expiresAt, Date.now() + 90000);
         const renewed = await api.signal(active.lease, "renew");
         await wait(api, active.lease, active.abort.signal, state =>
-          !!state.applied_expires_at && Date.parse(state.applied_expires_at) >= Date.parse(renewed.expires_at), 6000, 1500);
+          state.state === "active" && !!state.applied_expires_at && Date.parse(state.applied_expires_at) >= Date.parse(renewed.expires_at), 6000, 1500);
       } catch (failure) {
         if (current.current === active) {
           setPending(true); await fail(failure); setPending(false);

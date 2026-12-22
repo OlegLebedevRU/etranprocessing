@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { AppstoreOutlined, CloseOutlined, DesktopOutlined, ExpandOutlined, FullscreenExitOutlined,
   FullscreenOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MinusOutlined, PlusOutlined,
-  ReloadOutlined, SearchOutlined, SwapOutlined } from "@ant-design/icons";
+  ReloadOutlined, SearchOutlined, SwapOutlined, VideoCameraOutlined } from "@ant-design/icons";
 import type { DeviceListItem } from "../../api/devices";
 import { getDeviceInventory, getVideoWatchSnapshot } from "../../api/video";
 import { StartQueue, WallStream, wallError, type WallPhase } from "../../utils/wallStream";
 import { getDisplayName } from "./SourceSelector";
 import { ProxyHelp } from "./ProxyHelp";
-import "./DesktopWall.css";
+import "./VideoWall.css";
 
 interface Props {
+  camera: boolean;
+  org: number;
   devices: DeviceListItem[];
   names: Record<number, string>;
   addresses: Record<number, string>;
@@ -56,7 +58,7 @@ function Picture({ tile }: { tile: Tile }) {
     }} />;
 }
 
-export function DesktopWall({ devices, names, addresses, mobile, loading, query, onQuery, refresh, exit }: Props) {
+export function VideoWall({ camera, org, devices, names, addresses, mobile, loading, query, onQuery, refresh, exit }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [sidebar, setSidebar] = useState(!mobile);
   const [online, setOnline] = useState(true);
@@ -118,6 +120,12 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
     };
     const blur = () => release();
     const key = (e: KeyboardEvent) => {
+      if (e.code === "KeyK" && (e.ctrlKey || e.metaKey) && !confirm && !closing && !full) {
+        e.preventDefault();
+        setSidebar(true);
+        requestAnimationFrame(() => root.current?.querySelector("input")?.select());
+        return;
+      }
       if (e.altKey || e.ctrlKey || e.metaKey || e.repeat || closing || e.defaultPrevented) return;
       if (e.key === "Escape") {
         peek.current = null;
@@ -150,13 +158,14 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
     const existing = list.findIndex(t => t && (t.device.device_id === device.device_id || (device.sn && device.sn === t.device.sn)));
     if (existing >= 0 && list[existing] !== retry) { select(existing); return; }
     if (retry && existing < 0) return;
+    if (device.is_blocked || device.status !== "online" || closing) return;
     const empty = list.indexOf(null);
     const index = existing >= 0 ? existing : empty >= 0 ? empty : list.length;
-    if (index >= 4) { setNote("Четыре области заняты. Остановите один экран, чтобы добавить новый."); return; }
+    if (index >= 4) { setNote("Четыре области заняты. Сначала остановите одну трансляцию."); return; }
     const stream = new WallStream(device.device_id, monitor.source, (phase, error) => {
       if (current.current.some(t => t?.stream === stream))
         update(current.current.map(t => t?.stream === stream ? { ...t, phase, error } : t));
-    });
+    }, org);
     list[index] = { ...monitor, device, stream, phase: "queued", name: names[device.device_id] };
     update(list);
     peek.current = null;
@@ -176,7 +185,11 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
       setChoices(prev => { const next = { ...prev }; delete next[id]; return next; });
       return;
     }
-    if (count + requests.current.size >= 4) { setNote("Все области заняты. Сначала остановите один из экранов."); return; }
+    if (count + requests.current.size >= 4) { setNote("Все области заняты. Сначала остановите одну трансляцию."); return; }
+    if (camera) {
+      add(device, { source: "camera:cam:ip000001", label: addresses[id] || (names[id] ? "" : "Камера") });
+      return;
+    }
     setNote("");
     const token = Symbol();
     requests.current.set(id, token);
@@ -198,6 +211,7 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
   }
 
   async function remove(tile: Tile) {
+    setNote("");
     peek.current = null;
     setSwap(null);
     await tile.stream.close();
@@ -225,10 +239,10 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
     } catch { setNote("Браузер не разрешил полноэкранный режим"); }
   };
 
-  return <div ref={root} className="desk-wall" data-mobile={mobile}>
+  return <div ref={root} className="video-wall" data-channel={camera ? "camera" : "desktop"} data-mobile={mobile}>
     <header inert={confirm}>
-      {!full && <button aria-expanded={tree} title="Список компьютеров" onClick={() => setSidebar(!sidebar)}>
-        {tree ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}<span>Экраны</span>
+      {!full && <button aria-expanded={tree} title={camera ? "Список камер" : "Список компьютеров"} onClick={() => setSidebar(!sidebar)}>
+        {tree ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}<span>{camera ? "Камеры" : "Экраны"}</span>
       </button>}
       <strong>Видеостена</strong>
       <span className="dw-count" aria-live="polite">{live} из 4 <span>в эфире</span></span>
@@ -247,9 +261,13 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
     </header>
     <div className="dw-body" inert={confirm}>
       {tree && mobile && <button className="dw-shade" aria-label="Скрыть список" onClick={() => setSidebar(false)} />}
-      {tree && <aside aria-label="Компьютеры">
+      {tree && <aside aria-label={camera ? "Камеры" : "Компьютеры"}>
         <label><SearchOutlined /><input type="search" value={query} placeholder="Номер, имя или адрес"
-          aria-label="Поиск компьютеров" onChange={e => onQuery(e.target.value)} /></label>
+          aria-label={camera ? "Поиск камер" : "Поиск компьютеров"}
+          onKeyDown={e => {
+            const d = available[0];
+            if (e.key === "Enter" && available.length === 1 && d.status === "online" && !d.is_blocked) void pick(d);
+          }} onChange={e => onQuery(e.target.value)} /></label>
         <div className="dw-filters">
           <button aria-pressed={online} onClick={() => setOnline(true)}>В сети</button>
           <button aria-pressed={!online} onClick={() => setOnline(false)}>Все</button>
@@ -263,9 +281,9 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
             const waiting = pending.includes(id);
             return <div key={id}>
               <button className="dw-pc" data-active={i >= 0} disabled={disabled}
-                title={i >= 0 ? "Перейти к открытому экрану" : waiting ? "Отменить" : addresses[id] || "Добавить экран"}
+                title={i >= 0 ? "Перейти к трансляции" : waiting ? "Отменить" : addresses[id] || (camera ? "Добавить камеру" : "Добавить экран")}
                 onClick={() => void pick(d)}>
-                <b>{i >= 0 ? i + 1 : <DesktopOutlined />}</b>
+                <b>{i >= 0 ? i + 1 : camera ? <VideoCameraOutlined /> : <DesktopOutlined />}</b>
                 <span>{id}<small>{disabled ? "Недоступен" : waiting ? "Поиск дисплеев…" : names[id] || addresses[id] || d.sn}</small></span>
                 {i >= 0 ? <ExpandOutlined /> : waiting ? <CloseOutlined /> : choices[id] ? <MinusOutlined /> : <PlusOutlined />}
               </button>
@@ -273,7 +291,7 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
                 onClick={() => add(d, m)}>{m.label}</button>)}
             </div>;
           })}
-          {!available.length && <p>{loading ? "Загрузка…" : "Нет подходящих компьютеров"}</p>}
+          {!available.length && <p>{loading ? "Загрузка…" : camera ? "Нет подходящих камер" : "Нет подходящих компьютеров"}</p>}
         </div>
         <small>Только просмотр · время каждого потока учитывается отдельно</small>
       </aside>}
@@ -282,12 +300,12 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
         {!count ? <div className="dw-welcome">
           <div className="dw-symbol" aria-hidden>{[1,2,3,4].map(n => <i key={n} />)}</div>
           <h2>Соберите свою стену</h2>
-          <p>Выберите до четырёх ПК в общем списке.<br />Нажмите на видео, чтобы приблизить его, сохранив остальные в поле зрения.</p>
+          <p>Выберите до четырёх {camera ? "камер" : "ПК"} в общем списке.<br />Нажмите на видео, чтобы приблизить его, сохранив остальные в поле зрения.</p>
           <button className="dw-accent" onClick={() => {
             if (full) void toggleFull();
             setSidebar(true);
             requestAnimationFrame(() => root.current?.querySelector("input")?.focus());
-          }}><PlusOutlined /> Выбрать экран</button>
+          }}><PlusOutlined /> {camera ? "Выбрать камеру" : "Выбрать экран"}</button>
         </div> : <div className="dw-layout" data-size={grid} data-zoom={zoom !== null} data-swap={swap !== null}>
           {slots.map((t, i) => {
             if (!t) return zoom !== null ? null : <button className="dw-hole" key={`empty-${i}`}
@@ -302,9 +320,9 @@ export function DesktopWall({ devices, names, addresses, mobile, loading, query,
                 <span className="dw-status" title={labels[t.phase]}><i />{t.phase === "live" ? "" : labels[t.phase]}</span>
                 {slots.length > 1 && zoom === null && <button title="Поменять местами" aria-pressed={swap === i}
                   onClick={() => setSwap(swap === i ? null : i)}><SwapOutlined /></button>}
-                <button title={`Остановить экран ${id}`} disabled={t.phase === "closing"} onClick={() => void remove(t)}><CloseOutlined /></button>
+                <button title={`Остановить ${camera ? "камеру" : "экран"} ${id}`} disabled={t.phase === "closing"} onClick={() => void remove(t)}><CloseOutlined /></button>
               </div>
-              <button className="dw-picture" aria-label={`${big ? "Вернуть в сетку" : "Приблизить"} ПК ${id}`}
+              <button className="dw-picture" aria-label={`${big ? "Вернуть в сетку" : "Приблизить"} ${camera ? "камеру" : "ПК"} ${id}`}
                 onClick={() => swap !== null || !big ? select(i) : setFocus(null)}>
                 <Picture tile={t} />
                 {t.phase !== "live" && t.phase !== "quiet" && <span className="dw-state">
