@@ -43,7 +43,18 @@ class Desktop:
             ]
             if not camera:
                 msg["inventory"]["cameras"] = []
-            msg.pop("stream")
+            if self.control:
+                # The exclusive agent replaces the last camera snapshot on the same SN.
+                msg["stream"] = dict(
+                    mode="desktop",
+                    state="running" if self.active else "stopped",
+                    source_id=self.display,
+                    stream_instance_id=self.active.get("stream_instance_id"),
+                    profile=self.active.get("descriptor", {}).get("profile_id", "default"),
+                )
+            else:
+                # One presence field cannot represent independent desktop and camera channels.
+                msg.pop("stream")
         return msg
 
     def stop(self):

@@ -287,8 +287,14 @@ def test_synthetic_input_requires_live_exclusive_display(monkeypatch):
     view = desk.status(1, False)
     assert "media_channels_v1" not in view["capabilities"]
     assert view["inventory"]["displays"][0]["policy"] == "input"
+    assert view["stream"]["mode"] == "desktop" and view["stream"]["state"] == "stopped"
+    assert "stream" not in Desktop("test").status(1, True)
+    assert "stream" not in desk.status(1, False, False)
     monkeypatch.setattr(time, "time_ns", lambda: 100000000000)
     desk.active = dict(lease_id=ctl.uid(), stream_instance_id=ctl.uid(), issued_at_ms=99000)
+    stream = desk.status(1, False)["stream"]
+    assert stream["state"] == "running"
+    assert stream["stream_instance_id"] == desk.active["stream_instance_id"]
     desk.deadline = 3000
 
     def send(action="mouse_click", **patch):

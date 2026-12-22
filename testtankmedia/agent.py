@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -223,6 +224,8 @@ class Agent:
         self.sync_stream("screen", self.desktop)
         if response:
             self.local.send(client, self.local.outbound, json.dumps(response), corr)
+        if self.desktop.control and m["type"] in ("stream_start", "stream_stop"):
+            self.local.status()
 
     def sync_stream(self, name, source):
         task = self.streams.get(name)
@@ -304,8 +307,15 @@ class Agent:
         next_status = millis() + 30000 if self.local else 0
         next_gauge = 0
         handshake = millis() + 10000
+        loop = asyncio.get_running_loop()
+        wake = asyncio.Event()
+        readers: list[int] = []
+        clients = [self.client]
+        if self.local:
+            clients.extend((self.local.desk, self.local.gateway))
         try:
             while not self.done and millis() < end:
+                wake.clear()
                 if self.client.loop(timeout=0) != mqtt.MQTT_ERR_SUCCESS:
                     raise ConnectionError("MQTT disconnected")
                 now = millis()
@@ -325,10 +335,29 @@ class Agent:
                     if self.mode != "screen" and now >= next_gauge:
                         self.snapshot()
                         next_gauge = now + 10000
-                await asyncio.sleep(0.01)
+                if not self.online:
+                    await asyncio.sleep(0.01)
+                    continue
+                if not readers:
+                    for client in clients:
+                        sock = client.socket()
+                        if not sock:
+                            raise ConnectionError("MQTT socket unavailable")
+                        fd = sock.fileno()
+                        loop.add_reader(fd, wake.set)
+                        readers.append(fd)
+                # Paho can queue PUBACK and a response inside the read callback.
+                for client in clients:
+                    if client.want_write() and client.loop_write() != mqtt.MQTT_ERR_SUCCESS:
+                        raise ConnectionError("MQTT write failed")
+                # Stream expiry and keepalive still advance when all sockets are idle.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(wake.wait(), 0.1)
             if not self.subscribed or not self.online:
                 raise ConnectionError("session unavailable")
         finally:
+            for fd in readers:
+                loop.remove_reader(fd)
             self.done = True
             self.camera.stop()
             self.desktop.stop()

@@ -37,6 +37,7 @@ async def broker():
         config = Path(tmp) / "broker.conf"
         config.write_text(
             f"listener {port} 127.0.0.1\nallow_anonymous false\n"
+            "set_tcp_nodelay true\n"
             f"password_file {passwd}\npersistence false\nlog_type error\n"
         )
         proc = await asyncio.create_subprocess_exec(
