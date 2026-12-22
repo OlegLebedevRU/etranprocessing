@@ -53,7 +53,7 @@ async def test_probe_creates_pending_before_dispatch_and_releases_portal_transac
         fm, "readiness_for", AsyncMock(return_value={"available": False})
     )
 
-    async def upstream(target, path, headers, body=None):
+    async def upstream(target, path, headers, body: dict | None = None):
         db.rollback.assert_awaited_once()
         calls.append((target, path))
         if path.endswith("/readiness-probes") and target == "pb":
@@ -62,6 +62,10 @@ async def test_probe_creates_pending_before_dispatch_and_releases_portal_transac
                 "expires_at": (datetime.now(UTC) + timedelta(seconds=10)).isoformat(),
             }
         if target == "iot":
+            assert body is not None
+            assert body["request_id"] == str(identifier)
+            ttl = datetime.fromisoformat(body["expires_at"]) - datetime.now(UTC)
+            assert 0 < ttl.total_seconds() <= 7
             return {"dispatched": True}
         return {"state": "ready", "available": True, "request_id": str(identifier)}
 
@@ -69,6 +73,26 @@ async def test_probe_creates_pending_before_dispatch_and_releases_portal_transac
     result = await fm.probe(10, fm.ProbeBody(request_id=identifier), uuid4(), {}, db)
     assert result["available"]
     assert [target for target, _ in calls] == ["pb", "iot", "pb"]
+
+
+def test_probe_deadline_fits_integer_clock_on_existing_agents():
+    base = datetime(2026, 12, 22, tzinfo=UTC)
+    for ms in range(1000):
+        now = base + timedelta(milliseconds=ms)
+        expires = (now + timedelta(seconds=10)).isoformat()
+        sent = int(datetime.fromisoformat(fm.probe_deadline(expires, now)).timestamp())
+        for skew in (-3000, -776, -707, 0, 3000):
+            agent = int((now + timedelta(milliseconds=skew)).timestamp())
+            assert agent < sent <= agent + 10
+
+
+def test_dispatch_never_extends_or_reopens_a_short_probe():
+    now = datetime.now(UTC)
+    short = (now + timedelta(seconds=2)).isoformat()
+    assert fm.probe_deadline(short, now) == short
+    with pytest.raises(HTTPException) as error:
+        fm.probe_deadline(now.isoformat(), now)
+    assert error.value.detail == {"code": "fm_probe_timeout"}
 
 
 @pytest.mark.anyio
