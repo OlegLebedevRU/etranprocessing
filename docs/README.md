@@ -36,7 +36,7 @@
 - [CAPTCHA providers](menu_auth-captcha-providers.md) — native/SmartCaptcha/off, контракт и переключение.
 - [Внутренний JWT signer](menu_ops-jwt-issuer-signer.md) — ротация ключа, приватная сеть и резерв.
 - [Камеры OpenIPC](menu_video-openipc-cameras.md) — создание Camera OpenIPC, теги, просмотр, настройки и подтверждение RPC событием84.
-- [План видеостены и гостевого доступа](menu_video-desktop-wall.md) и [интерактивный макет](desktop-wall-preview.html). Публичные ссылки пока не включены.
+- [Закрытая видеостена и план гостевого доступа](menu_video-desktop-wall.md). Публичные ссылки пока не включены.
 - [Флоу камер OpenIPC](etran_arch-openipc-camera-flow.md) — сеть, inventory/lease/stream_start, RPC/gauge84, питание, остановка и диагностика.
 
 Документы, фиксирующие базовые принципы построения системы, доменные модели, разграничение владения таблицами БД и безопасность:

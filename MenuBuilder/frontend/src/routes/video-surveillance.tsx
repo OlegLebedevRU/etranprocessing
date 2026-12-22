@@ -16,11 +16,12 @@ import {
   message,
   Typography,
 } from "antd";
-import { DesktopOutlined, VideoCameraOutlined } from "@ant-design/icons";
+import { AppstoreOutlined, DesktopOutlined, VideoCameraOutlined } from "@ant-design/icons";
+import { DesktopWall } from "../components/video/DesktopWall";
+import { acquirePublisher, janusTarget, releaseOnPageHide, releasePublisher } from "../utils/videoPublisher";
 import type { DeviceListItem } from "../api/devices";
 import { loadDeviceDirectory } from "../api/deviceDirectory";
 import {
-  acquireControlLease,
   CameraSource,
   CodecPolicy,
   changeControlScope,
@@ -31,14 +32,10 @@ import {
   getDeviceInventory,
   getVideoWatchSnapshot,
   getJanusWsUrl,
-  type VideoSessionResponse,
   keepaliveControlLease,
-  releaseControlLease,
-  startDeviceStream,
-  stopDeviceStream,
   StreamPresenceInfo,
 } from "../api/video";
-import { renewalSchedule, SessionLifecycleCoordinator } from "../utils/sessionLifecycle";
+import { SessionLifecycleCoordinator } from "../utils/sessionLifecycle";
 import { JanusStreamingClient } from "../api/janusClient";
 import { useSession } from "../session/SessionContext";
 import { useRemoteControl } from "../hooks/useRemoteControl";
@@ -60,9 +57,6 @@ import { admitCamera, readCameraForStart } from "../utils/cameraAdmission";
 import { browserVideoCodecs } from "../utils/browserVideoCodecs";
 import { isVideoSessionConflict, videoErrorMessage } from "../utils/videoErrors";
 
-function janusTarget(media: Pick<VideoSessionResponse, "janus_ws" | "mountpoint_id" | "pin">) {
-  return { wsUrl: getJanusWsUrl(media.janus_ws), mountpointId: media.mountpoint_id, pin: media.pin };
-}
 
 const { Text } = Typography;
 
@@ -161,23 +155,10 @@ function formatVideoError(err: any): { title: string; message: string; code: str
   };
 }
 
-async function releasePublisher(deviceId: number, leaseId: string, publisherOwned = true) {
-  if (!publisherOwned) return;
-  try {
-    await stopDeviceStream(deviceId, leaseId);
-  } catch (err) {
-    console.warn("Video route stop failed", err);
-  }
-  try {
-    await releaseControlLease(deviceId, leaseId);
-  } catch (err) {
-    console.warn("Video lease release failed", err);
-  }
-}
 
 export default function VideoSurveillancePage({ cameraOnly = false }: { cameraOnly?: boolean }) {
   const { user } = useSession();
-  return <TenantVideoSurveillancePage key={`${user?.org_id ?? "none"}:${cameraOnly}`} cameraOnly={cameraOnly} />;
+  return <TenantVideoSurveillancePage key={`${user?.org_id}:${user?.sub}:${user?.session_id}:${cameraOnly}`} cameraOnly={cameraOnly} />;
 }
 
 function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
@@ -825,45 +806,18 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       attempt.check();
       setStatusText("Запуск видео…");
       // 1. Оператор запрашивает аренду со scope 'stream'
-      const channel = cameraOnly ? "camera" : source.startsWith("usb-camera:") ? undefined : "desktop";
-      const longLease = cameraOnly || source.startsWith("desktop:disp:l4rt2-");
-      const leaseRes = await acquireControlLease(deviceId, "stream", longLease ? 60 : undefined, undefined, channel);
-      unregisteredLease = leaseRes.lease_id;
+      const publisher = await acquirePublisher(deviceId, source, cameraOnly);
+      unregisteredLease = publisher.id;
       attempt.check();
-      setActiveLeaseId(leaseRes.lease_id);
-      leaseRef.current = { id: leaseRes.lease_id, deviceId: selectedDevice.device_id };
+      setActiveLeaseId(publisher.id);
+      leaseRef.current = { id: publisher.id, deviceId };
       unregisteredLease = undefined; // stopSession owns cleanup from this point.
-
-      // The server prepares ingress and the mountpoint before sending START.
-      const colonIdx = source.indexOf(":");
-      const mode = colonIdx !== -1 ? source.slice(0, colonIdx) : "desktop";
-      const source_id = colonIdx !== -1 ? source.slice(colonIdx + 1) : "0";
-      const qualityWriterKey = cameraOnly || mode === "desktop" ? crypto.randomUUID() : undefined;
+      const { mode, source_id } = publisher;
       setStatusText("Запуск видеопотока на терминале...");
-
-      const startRes = await startDeviceStream(selectedDevice.device_id, {
-        mode: cameraOnly ? "camera" : mode as "desktop" | "usb-camera",
-        source_id: cameraOnly ? "cam:ip000001" : source_id || "0",
-        profile: selectedProfile,
-        lease_id: leaseRes.lease_id,
-        codec_policy: codecPolicy,
-        browser_codecs: browserVideoCodecs(),
-        ...(cameraOnly ? { camera_admission_ticket: admissionTicket } : {}),
-      }, qualityWriterKey);
+      const { response: startRes, session, target } = await publisher.start(selectedProfile, codecPolicy, admissionTicket);
       attempt.check();
-      const sessionData = startRes.media;
-      if (!sessionData) throw new Error("Media route unavailable");
-
-      // Запуск координатора сессии (generation tracking и неперекрывающийся keepalive)
-      coordinatorRef.current.startSession({
-        deviceId: selectedDevice.device_id,
-        leaseId: leaseRes.lease_id,
-        streamInstanceId: startRes.stream_instance_id,
-        qualityWriterKey,
-        ...renewalSchedule(leaseRes.keepalive_sec, longLease ? channel : undefined, deviceId),
-      });
-
-      await client.start(janusTarget(sessionData));
+      coordinatorRef.current.startSession(session);
+      await client.start(target);
       attempt.check();
 
       // Успешный запуск
@@ -951,9 +905,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
       const cur = leaseRef.current;
       if (!cur) return;
       leaseRef.current = null;
-      void fetch(`/api/v1/video/devices/${cur.deviceId}/control/lease/${cur.id}`, {
-        method: "DELETE", keepalive: true, headers: { "X-Requested-With": "XMLHttpRequest" },
-      }).catch(() => {});
+      releaseOnPageHide(cur.deviceId, cur.id);
     };
     window.addEventListener("pagehide", handleUnload);
 
@@ -1096,6 +1048,12 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     } finally { selectionPending.current = false; }
   };
   const showPlayer = selectedDevice && (cameraOnly ? !cameraCatalog : !!openedSource);
+  const mayOpenWall = !cameraOnly && canView && isOperator;
+  if (mayOpenWall && searchParams.get("wall") === "1" && !selectedDevice) {
+    return <DesktopWall devices={visibleDevices} names={terminalNames} addresses={terminalAddresses}
+      loading={loadingDevices} refresh={loadDevices} query={query} onQuery={setQuery}
+      mobile={isMobile} exit={() => setSearchParams({}, { replace: true })} />;
+  }
   const search = <Input.Search allowClear placeholder="Номер, название или адрес" value={query} onChange={e => setQuery(e.target.value)} />;
   return (
     <div className="video-browser">
@@ -1120,6 +1078,8 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           terminalNames={terminalNames} selectedDevice={selectedDevice} loading={loadingDevices} onRefresh={loadDevices}
           onSelectDevice={d => void selectDevice(d)} /></div>}
         {!cameraOnly && <nav aria-label="Навигация по экранам">
+          {mayOpenWall && <Button icon={<AppstoreOutlined />} type="primary" disabled={busy || isSessionActive || !!openedSource}
+            onClick={() => setSearchParams({ wall: "1" })}>Видеостена</Button>}
           <ProxyHelp />
           {!isMobile && <Button onClick={() => setTreeVisible(v => !v)}>{treeVisible ? "Скрыть дерево" : "Показать дерево"}</Button>}
           <Button loading={loadingDevices} disabled={busy || !!showPlayer}

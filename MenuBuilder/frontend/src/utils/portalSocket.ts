@@ -137,7 +137,8 @@ export function renewPortalLease(device: number, lease: string, signal?: AbortSi
 }
 
 /** Share the tab transport and release server-side subscriptions while hidden. */
-export function watchPortalView<T>(topic: View, receive: (value: T) => void, fallback: () => void) {
+export function watchPortalView<T>(topic: View | Extract<Topic, { channel: "watch" }>, receive: (value: T) => void,
+  fallback: () => void, denied?: () => void) {
   let channel: PortalChannel | undefined;
   let timer: ReturnType<typeof setTimeout>;
   let delay = 1000;
@@ -155,7 +156,10 @@ export function watchPortalView<T>(topic: View, receive: (value: T) => void, fal
       receive(JSON.parse(event.data) as T);
     };
     channel.onclose = event => {
-      if ([4401, 4403].includes(event.code)) return;
+      if ([4401, 4403].includes(event.code) || (denied && event.code === 4404)) {
+        denied?.();
+        return;
+      }
       if (Date.now() - lastFallback >= 60_000) {
         lastFallback = Date.now();
         fallback();
