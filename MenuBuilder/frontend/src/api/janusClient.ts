@@ -41,23 +41,34 @@ export interface VideoReceiveStats {
   freezeCount?: number;
   totalFreezesDuration?: number;
   jitter?: number;
+  rttMs?: number;
 }
+
+export type JanusSnapshot = { viewers?: number; videoAgeMs?: number };
+const nonnegative = (x: unknown) => typeof x === "number" && Number.isFinite(x) && x >= 0 ? x : undefined;
 
 export class JanusStreamingClient {
   private wsUrl?: string;
   private started = false;
   private mountpoint?: number;
 
-  // Only for a local decoder adjustment. Unknown audience is never exclusive.
-  async singleViewer(): Promise<boolean> {
-    const id = this.mountpoint;
-    if (!id || !this.pc || this.pc.connectionState !== "connected" || this.isDestroyed) return false;
+  async streamInfo(): Promise<JanusSnapshot | undefined> {
+    const id = this.mountpoint, pc = this.pc;
+    if (!id || !pc || pc.connectionState !== "connected" || this.isDestroyed) return;
     const result = await this.sendTransaction({
       janus: "message", session_id: this.sessionId, handle_id: this.handleId,
       body: { request: "info", id },
     }, 2000).catch(() => null);
     const info = result?.plugindata?.data?.info;
-    return !this.isDestroyed && this.pc?.connectionState === "connected" && info?.id === id && info.viewers === 1;
+    if (this.isDestroyed || this.pc !== pc || pc.connectionState !== "connected"
+      || this.mountpoint !== id || info?.id !== id) return;
+    const video = Array.isArray(info.media) ? info.media.find((m: { type?: string }) => m?.type === "video") : undefined;
+    return { viewers: nonnegative(info.viewers), videoAgeMs: nonnegative(video?.age_ms ?? info.video_age_ms) };
+  }
+
+  // Local relief requires a fresh check, never the diagnostic snapshot.
+  async singleViewer(): Promise<boolean> {
+    return (await this.streamInfo())?.viewers === 1;
   }
   private iceServers: RTCIceServer[];
   private onRemoteTrack: (stream: MediaStream) => void;
@@ -382,7 +393,10 @@ export class JanusStreamingClient {
         const source = this.pc?.getReceivers().filter(receiver => receiver.track.kind === "video")
           .flatMap(receiver => receiver.getSynchronizationSources?.() ?? [])
           .find(source => source.source === inbound.ssrc);
+        const pairId = inbound.transportId && reports.get(inbound.transportId)?.selectedCandidatePairId;
+        const rtt = nonnegative(pairId && reports.get(pairId)?.currentRoundTripTime);
         video = { id: inbound.id, framesDropped: inbound.framesDropped, totalDecodeTime: inbound.totalDecodeTime,
+          rttMs: rtt === undefined ? undefined : rtt * 1000,
           jitterBufferDelay: inbound.jitterBufferDelay, jitterBufferEmittedCount: inbound.jitterBufferEmittedCount,
           totalProcessingDelay: inbound.totalProcessingDelay, decoderImplementation: inbound.decoderImplementation,
           framesDecoded: inbound.framesDecoded ?? 0, framesReceived: inbound.framesReceived, timestamp: inbound.timestamp,

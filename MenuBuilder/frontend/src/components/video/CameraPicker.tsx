@@ -3,6 +3,7 @@ import { Button, Empty, Input, Segmented, Spin, Tooltip } from "antd";
 import { CheckOutlined, ReloadOutlined, SearchOutlined, VideoCameraOutlined } from "@ant-design/icons";
 import type { TerminalListProps } from "./TerminalList";
 import "./camera-workspace.css";
+import { ProxyHelp } from "./ProxyHelp";
 
 /** A camera's terminal presence is explicit; it does not claim fresh video. */
 export function CameraPicker({ devices, terminalAddresses, terminalNames = {}, selectedDevice, onSelectDevice, loading, onRefresh }: TerminalListProps) {
@@ -19,6 +20,7 @@ export function CameraPicker({ devices, terminalAddresses, terminalNames = {}, s
     <div className="camera-picker-search">
       <Input autoFocus allowClear prefix={<SearchOutlined />} placeholder="Имя, номер или адрес" aria-label="Поиск камеры" value={search} onChange={e => setSearch(e.target.value)} />
       <Tooltip title="Обновить список"><Button aria-label="Обновить список камер" icon={<ReloadOutlined />} loading={loading} onClick={onRefresh} /></Tooltip>
+      <ProxyHelp />
     </div>
     <Segmented block size="small" value={filter} onChange={setFilter} options={[
       { value: "all", label: `Все · ${devices.length}` }, { value: "online", label: `В сети · ${online}` },

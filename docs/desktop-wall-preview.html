@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Экраны · Макет видеостены</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a111c;color:#e5edf7;font:14px system-ui}
+button,input{font:inherit;color:inherit;background:#18283d;border:1px solid #334964;border-radius:8px;padding:8px 12px;cursor:pointer}
+button:hover,button:focus-visible{background:#263f58}button:disabled{opacity:.55;cursor:default}
+.primary{background:#61e5b7;color:#09241c;border-color:transparent;font-weight:600}.primary:hover{background:#9df2d6}
+header,footer,.line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{padding:16px 22px;background:#101b2b;border-bottom:1px solid #293852}
+header strong{font-size:19px}small,#info,summary{color:#afc2d9}small{font-size:12px}
+.push{margin-left:auto} main{display:flex;min-height:calc(100vh - 130px)}
+aside{width:242px;flex-shrink:0;border-right:1px solid #293852;padding:18px 14px}
+aside input{width:100%;margin-bottom:20px;cursor:text}summary{cursor:pointer;padding:7px 0}
+details button{display:flex;justify-content:space-between;width:100%;background:none;border-color:transparent;margin:4px 0}
+.selected{background:#1c3547;color:#81f5ce}#stage{flex:1;min-width:0;padding:16px}
+#grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article{border:1px solid #293852;border-radius:12px;overflow:hidden;background:#131f30}
+article.focus{outline:2px solid #61e5b7;outline-offset:1px}
+article .line,footer{padding:10px 12px}article .line span{color:#61e5b7}
+footer button{padding:5px 9px;font-size:13px}.stop{color:#ffb5af}
+.screen{background:linear-gradient(130deg,var(--bg),#0c182b);aspect-ratio:16/9;position:relative;display:grid;place-items:center;overflow:hidden;cursor:zoom-in}
+.screen:after{content:"";position:absolute;bottom:0;width:100%;height:6%;background:#102036bd}
+.window{width:72%;padding:4%;border-radius:5px;background:#edf3f9;color:#203954;box-shadow:0 6px 25px #0005;font-size:clamp(11px,1vw,18px)}
+.window div{display:flex;gap:4%;align-items:end;height:6em;margin-top:8px;border-bottom:1px solid #bfd2e3;background:repeating-linear-gradient(#d2e0eb 0 1px,transparent 1px 25%)}
+i{background:var(--bar);flex:1;border-radius:3px 3px 0 0}
+.empty{border:1px dashed #30435b;border-radius:12px;display:grid;place-items:center;min-height:180px;color:#90a5bc}
+#info{margin:0 0 16px;min-height:22px}#grid.big{grid-template-columns:1fr}
+#share{margin-top:16px;padding:12px 0;border-top:1px solid #293852}
+#share strong{color:#61e5b7}body>footer{padding:12px 20px;color:#a6bad2;font-size:13px}
+[hidden]{display:none!important}
+@media(max-width:980px){#grid{grid-template-columns:1fr}aside{width:215px}}
+@media(max-width:620px){main{display:block}aside{width:auto;border:none;padding-bottom:0}details{display:inline-block;width:49%;vertical-align:top}header .push{margin-left:0}}
+</style>
+<header><strong>Экраны</strong><small>Видеостена · Макет</small><span class="push" id="count"></span>
+<button id="tree">Скрыть дерево</button><button id="whole" class="primary">Поделиться стеной</button>
+<button id="closeWall" class="stop">Закрыть стену</button></header>
+<main><aside id="side"><input type="search" id="query" placeholder="Поиск по ПК" aria-label="Поиск по ПК"><div id="list"></div></aside>
+<div id="stage"><div id="info" role="status"></div><div id="grid"></div>
+<div class="line" id="share" hidden><strong id="label"></strong><button id="guest">Вид гостя</button><button id="revoke">Отозвать ссылку</button></div></div></main>
+<footer>Демонстрация без сети. Все экраны вымышлены. Кнопки публикации моделируют одну ссылку, реальный доступ не выдаётся.</footer>
+<script>
+const $=id=>document.getElementById(id);
+const names=['Касса 01','Касса 02','Оператор 01','Оператор 02','Киоск 01','Киоск 02'];
+const shades=['#1b568e','#176867','#59488e','#604752','#354881','#245764'];
+let slots=[0,1,2,null],focus=0,expanded=false,scope=null,guest=false,closed=false;
+function select(id){
+  if(slots.includes(id)){focus=slots.indexOf(id);expanded=false;draw();return}
+  const i=slots.indexOf(null);
+  if(i<0){$('info').textContent='Все области заняты. Сначала остановите один из экранов.';return}
+  if(scope==='all'&&!confirm('Этот экран увидят все гости стены. Добавить?'))return;
+  slots[i]=id;focus=i;expanded=false;draw()
+}
+function draw(){
+  const q=$('query').value.toLowerCase();
+  $('side').hidden=guest||closed||$('tree').textContent==='Показать дерево';
+  $('tree').hidden=$('whole').hidden=guest||closed;
+  $('closeWall').hidden=guest;
+  $('closeWall').textContent=closed?'Открыть стену':'Закрыть стену';
+  $('share').hidden=scope===null;
+  $('revoke').hidden=guest;
+  $('guest').textContent=guest?'Вернуться к владельцу':'Вид гостя';
+  $('label').textContent=scope==='all'?'Ссылка на всю стену':('Ссылка на '+names[scope]+' · дисплей 1');
+  $('list').replaceChildren();
+  for(let n=0;n<3;n++){
+    const branch=document.createElement('details');branch.open=true;
+    branch.innerHTML='<summary>'+['Главный зал','Операторы','Самообслуживание'][n]+'</summary>';
+    for(let id=2*n;id<2*n+2;id++){
+      if(!names[id].toLowerCase().includes(q))continue;
+      const btn=document.createElement('button'),pos=slots.indexOf(id);
+      btn.innerHTML=names[id]+'<b>'+(pos<0?'+':'№ '+(pos+1))+'</b>';
+      if(pos>=0)btn.className='selected';
+      btn.onclick=()=>select(id);branch.append(btn)
+    }
+    if(branch.children.length>1)$('list').append(branch)
+  }
+  const single=guest&&scope!=='all';
+  const visible=slots.filter(id=>id!==null&&(!single||id===scope));
+  $('count').textContent=guest?'Только просмотр':visible.length+' из 4';
+  $('whole').disabled=!visible.length;
+  $('info').textContent=closed?'Стена закрыта. Все ссылки отозваны.':guest?
+    (visible.length?'Гостевой просмотр. Доступен только показ.':'Владелец остановил трансляцию.'):
+    scope==='all'?'Все добавленные экраны увидят гости стены.':'Выберите ПК слева. Повторный выбор выделяет его область.';
+  const grid=$('grid');grid.replaceChildren();grid.className=expanded||single?'big':'';
+  slots.forEach((id,pos)=>{
+    if(closed||single&&id!==scope||expanded&&pos!==focus)return;
+    const card=document.createElement('article');
+    if(id===null){card.className='empty';card.textContent='Свободная область '+(pos+1);grid.append(card);return}
+    if(pos===focus&&!guest)card.className='focus';
+    const bars=Array.from({length:10},(_,i)=>'<i style="height:'+(20+((id+3)*(i+1)*13)%79)+'%"></i>').join('');
+    card.innerHTML='<div class="line"><span>●</span><strong>'+names[id]+'</strong><small class="push">Дисплей 1</small></div>'+
+      '<div class="screen" style="--bg:'+shades[id]+';--bar:'+shades[id]+'"><div class="window">'+
+      ['Операции за смену','Посещения','Обслуживание','Заявки','Отчёт за неделю','Статистика'][id]+'<div>'+bars+'</div></div></div><footer></footer>';
+    const zoom=()=>{if(!single){focus=pos;expanded=!expanded;draw()}};
+    card.querySelector('.screen').ondblclick=zoom;
+    function action(text,fn,cls=''){const b=document.createElement('button');b.textContent=text;b.onclick=fn;b.className=cls;card.querySelector('footer').append(b)}
+    if(!single)action(expanded?'К сетке':'Развернуть',zoom);
+    if(!guest){
+      action('Поделиться',()=>{scope=id;draw()});
+      action('Остановить',()=>{slots[pos]=null;expanded=false;draw()},'stop push')
+    }
+    grid.append(card)
+  })
+}
+$('tree').onclick=()=>{$('tree').textContent=$('side').hidden?'Скрыть дерево':'Показать дерево';draw()};
+$('whole').onclick=()=>{scope='all';draw()};
+$('query').oninput=draw;
+$('guest').onclick=()=>{guest=!guest;expanded=false;draw()};
+$('revoke').onclick=()=>{scope=null;draw()};
+$('closeWall').onclick=()=>{closed=!closed;slots.fill(null);scope=null;expanded=false;draw()};
+draw();
+</script>
+</html>

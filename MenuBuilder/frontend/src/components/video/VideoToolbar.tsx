@@ -20,6 +20,7 @@ import {
 } from "./RemoteControlPanel";
 import type { StreamStage } from "./StreamControls";
 import "./video-toolbar.css";
+import { ProxyHelp } from "./ProxyHelp";
 import { videoErrorMessage } from "../../utils/videoErrors";
 
 interface VideoToolbarProps {
@@ -182,6 +183,7 @@ export function VideoToolbar(props: VideoToolbarProps) {
         </Tooltip>
       </div>
       <div className="video-toolbar-actions">
+        {props.cameraOnly && <ProxyHelp />}
         {(operator || props.cameraOnly) && (
           <Tooltip
             title={

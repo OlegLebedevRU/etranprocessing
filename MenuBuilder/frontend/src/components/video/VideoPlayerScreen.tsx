@@ -14,8 +14,10 @@ import type { DeviceListItem } from "../../api/devices";
 import type { ControlAgentStatus } from "../../api/video";
 import type { RemoteControlStatus } from "../../hooks/useRemoteControl";
 import type { StreamStage } from "./StreamControls";
+import type { VideoReceiveMonitor } from "../../utils/videoReceive";
 
 export interface VideoPlayerScreenProps {
+  monitor: VideoReceiveMonitor;
   containerRef: React.RefObject<HTMLDivElement | null>;
   displayMode: "fit" | "native";
   onDisplayMode: (mode: "fit" | "native") => void;
@@ -48,6 +50,7 @@ export interface VideoPlayerScreenProps {
 }
 
 export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
+  monitor,
   containerRef: playerContainerRef,
   displayMode,
   onDisplayMode,
@@ -111,9 +114,10 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
     let lastFrameAt = 0;
     let frameCallback = 0;
     let cancelled = false;
-    const frame = () => {
+    const frame: VideoFrameRequestCallback = (now, metadata) => {
       if (cancelled) return;
       lastFrameAt = Date.now();
+      monitor.observeFrame(now, metadata);
       frameCallback = video.requestVideoFrameCallback(frame);
     };
     frameCallback = video.requestVideoFrameCallback(frame);
@@ -124,7 +128,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
       window.clearInterval(timer);
       onFrameStateChange(false);
     };
-  }, [isLive, selectedDevice?.device_id, videoRef, onFrameStateChange]);
+  }, [isLive, selectedDevice?.device_id, videoRef, onFrameStateChange, monitor]);
 
   useEffect(() => () => {
     if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
@@ -293,7 +297,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
         transition: "border 0.2s ease, box-shadow 0.2s ease",
       }}
     >
-      {/* Browser-side display only: native size never changes the encoded WebRTC stream. */}
+      {/* Native display requests full detail. Only the publisher can change the encoded raster. */}
       <div
         style={{
           position: "absolute",
@@ -306,6 +310,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
       >
         <video
           ref={videoRef}
+          data-native-size={isNativeSize || undefined}
           autoPlay
           playsInline
           muted

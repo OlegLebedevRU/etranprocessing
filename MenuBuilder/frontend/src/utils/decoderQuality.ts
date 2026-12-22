@@ -1,6 +1,7 @@
 import type { RuntimeQuality } from "../api/video";
 import type { DesktopQualityTarget } from "./desktopQuality";
 import type { Observation } from "./videoReceive";
+import type { MediaPathProfile } from "./mediaPath";
 
 type Adjustment = { lower: DesktopQualityTarget; restore: DesktopQualityTarget };
 
@@ -9,7 +10,7 @@ function adjustment(q: RuntimeQuality): Adjustment | undefined {
   if (!kbps || !q.ceiling_kbps) return;
   if (!q.quality_revision) {
     // Desktop v2 can resize at runtime. Never guess a frame-rate command for older agents.
-    if (kbps < q.ceiling_kbps || !q.raster_available || q.raster_step !== 0 || !q.initial_width || !q.initial_height
+    if (!q.raster_available || q.raster_step !== 0 || !q.initial_width || !q.initial_height
       || q.initial_width < 1280 || q.initial_height < 720 || q.ceiling_kbps / 4 < (q.bitrate_min_kbps ?? 100)) return;
     return { lower: { kbps, rasterStep: 1 }, restore: { kbps, rasterStep: 0 } };
   }
@@ -31,6 +32,8 @@ function adjustment(q: RuntimeQuality): Adjustment | undefined {
 export class DecoderQuality {
   private observedAt = -Infinity;
   private bad = 0;
+  private slow = 0;
+  private lastLimit?: MediaPathProfile["limit"];
   private clear = 0;
   private retryAt = 0;
   private checkAt = 0;
@@ -39,31 +42,45 @@ export class DecoderQuality {
   get reduced() { return !!this.active; }
 
   async decide(q: RuntimeQuality, sample: Observation, now: number,
-    exclusive: () => Promise<boolean>): Promise<DesktopQualityTarget | undefined> {
-    if (now - this.observedAt > 2500) this.bad = this.clear = 0;
+    exclusive: () => Promise<boolean>, profile?: MediaPathProfile): Promise<DesktopQualityTarget | undefined> {
+    if (now - this.observedAt > 2500) this.bad = this.clear = this.slow = 0;
     this.observedAt = now;
     const w = sample.window;
-    const healthy = sample.visible && w && w.fps > 0 && !w.overloaded && !w.freezes && !w.dropped
+    const limit = profile?.limit ?? (w?.overloaded ? "decoder" : w?.renderLimited ? "display" : "unknown");
+    const source = limit === "source";
+    this.slow = sample.visible && w && w.fps > 0 && w.fps < 5 && (w.loss ?? 1) < 0.01
+      && !w.renderLimited && !w.overloaded ? this.slow + 1 : 0;
+    const healthy = sample.visible && w && w.fps > 0 && !w.overloaded && !w.renderLimited && !w.freezes && !w.dropped
+      && !source && w.display !== 0 && (w.bufferMs ?? 0) < 150
       && w.loss !== undefined && w.loss < 0.01 && w.decodeMs !== undefined && w.decodeMs * w.fps < 350;
-    this.bad = sample.visible && w?.overloaded ? this.bad + 1 : 0;
+    if (limit !== this.lastLimit) this.bad = 0;
+    this.lastLimit = limit;
+    this.bad = sample.visible && (source || limit === "decoder" || limit === "display") ? this.bad + 1 : 0;
     this.clear = healthy ? this.clear + 1 : 0;
-    if (!q.available || !q.applied_kbps || !q.transport_available || (q.report_age_ms ?? Infinity) >= 3000
+    if ((q.report_age_ms ?? Infinity) >= 3000) return;
+    if (!q.available || !q.applied_kbps || !q.transport_available
       || q.transport_pressure || (q.status !== "nominal" && q.status !== "limited")) {
       this.bad = this.clear = 0;
       return;
     }
+    if (!sample.visible) return;
     if (this.active) {
       if (q.raster_step != null && q.raster_step > 1) {
         this.active = undefined; // Network policy now owns the smaller raster.
         return;
       }
-      if (now < this.checkAt && this.clear < 15) return;
+      const needsDetail = this.clear >= 15 && (profile?.scale ?? Infinity) > 1;
+      if (now < this.checkAt && !needsDetail) return;
       this.checkAt = now + 5000;
-      if (this.clear < 15 && sample.visible && await exclusive()) return;
+      if (!needsDetail && await exclusive()) return;
       if (!this.active.restore.scale && q.applied_kbps < (q.ceiling_kbps ?? Infinity)) return;
       return { ...this.active.restore, kbps: q.applied_kbps };
     }
-    if (now < this.retryAt || this.bad < 3) return;
+    // Let software capture shed work first. Do not sacrifice a small desktop
+    // or text at native zoom solely because the source is slow.
+    if (source && ((q.initial_width ?? 0) < 1920 || (q.initial_height ?? 0) < 1080
+      || (profile?.scale ?? Infinity) > 0.5)) return;
+    if (now < this.retryAt || (source ? this.slow < 3 || (profile?.source.busyMs ?? 0) < 6000 : this.bad < 3)) return;
     const change = adjustment(q);
     if (!change) return;
     this.retryAt = now + 15000;

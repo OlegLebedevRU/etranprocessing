@@ -1,0 +1,132 @@
+.desk-wall {
+  --mint:#68e0bc; --ink:#09131e; --card:#132334; --line:#2a3d50; --muted:#a1b5c8;
+  position:relative; isolation:isolate; display:flex; flex-direction:column;
+  height:calc(100dvh - 128px); min-height:420px; width:100%; overflow:hidden;
+  color:#edf5fc; background:var(--ink); border:1px solid var(--line); border-radius:16px;
+  font:14px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums;
+}
+.desk-wall:fullscreen { height:100dvh; border:0; border-radius:0 }
+.desk-wall button {
+  color:inherit; background:none; display:inline-flex; align-items:center; justify-content:center;
+  gap:8px; padding:7px 10px; border:0; border-radius:8px; font:inherit; cursor:pointer;
+}
+.desk-wall button:hover:not(:disabled), .desk-wall button[aria-pressed=true] { background:#243c50; color:var(--mint) }
+.desk-wall button:disabled { opacity:.5; cursor:default }
+.desk-wall :focus-visible { outline:2px solid var(--mint); outline-offset:-2px }
+.desk-wall header, .dw-tools, .dw-filters, .dw-title, .dw-body, .dw-stage footer { display:flex; align-items:center }
+.desk-wall header { flex:none; gap:14px; padding:11px 15px; border-bottom:1px solid var(--line); background:#101f2e }
+.desk-wall header strong { font-size:17px; letter-spacing:-.4px }
+.dw-count { font-size:12px; color:var(--mint); padding:4px 10px; border-radius:30px; background:#153736 }
+.dw-tools { margin-left:auto; gap:5px }
+.desk-wall .dw-accent { background:var(--mint); color:#052928; font-weight:650; padding-inline:15px }
+.dw-body { flex:1; min-height:0; align-items:stretch; position:relative }
+.desk-wall aside { display:flex; flex-direction:column; gap:10px; width:clamp(225px,20%,310px);
+  flex-shrink:0; padding:16px 12px; border-right:1px solid var(--line); background:#0f1d2b; z-index:2 }
+.desk-wall aside label { display:flex; align-items:center; padding:0 10px; gap:8px; color:var(--muted);
+  border:1px solid #354c62; border-radius:9px; background:var(--ink) }
+.desk-wall input { width:100%; min-width:0; padding:10px 0; color:white; background:none; border:none; font:inherit }
+.desk-wall input::placeholder { color:var(--muted) }
+.dw-filters button { font-size:13px }
+.dw-filters button:last-child { margin-left:auto }
+.dw-list { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent }
+.desk-wall aside small, .dw-list p, .dw-display { color:var(--muted); font-size:12px }
+.desk-wall .dw-pc { display:grid; grid-template-columns:30px minmax(0,1fr) 18px; width:100%; text-align:left; padding:10px 7px }
+.dw-pc b, .dw-title b { display:grid; place-items:center; width:25px; height:25px; border-radius:7px;
+  font-size:13px; background:#1b3343; color:var(--mint) }
+.dw-pc[data-active=true] { background:#142d37; margin:3px 0 }
+.dw-pc[data-active=true] b, .dw-title b { color:#0a2528; background:var(--mint) }
+.dw-pc small, .dw-title strong, .dw-display { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.desk-wall .dw-monitor { padding-left:30px; text-align:left; font-size:13px; color:#b8d5ee }
+.dw-stage { flex:1; min-width:0; position:relative; display:flex; flex-direction:column; padding:12px; gap:10px; container:stage / size;
+  background:radial-gradient(ellipse at 50% 40%,#142c3d,transparent 70%) }
+.dw-welcome { margin:auto; text-align:center; max-width:415px; padding:12px }
+.dw-welcome h2, .dw-modal h3 { margin:18px 0 8px; font-size:clamp(20px,2vw,28px); letter-spacing:-.6px; color:white }
+.dw-welcome p, .dw-modal p { margin:0 0 24px; color:#b1c6d9; line-height:1.6 }
+.dw-symbol { display:grid; width:104px; grid-template-columns:1.55fr 1fr; gap:5px; margin:auto; transform:rotate(-6deg) }
+.dw-symbol i { height:32px; border-radius:6px; background:#224156; border:1px solid #456780 }
+.dw-symbol i:first-child { background:linear-gradient(145deg,#8ff3d6,#34b99b); border-color:var(--mint); box-shadow:0 0 36px #47e5bf38 }
+.dw-layout { display:grid; flex:1; min-height:0; gap:10px; grid-auto-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr); container-type:size }
+.dw-layout[data-size="2"], .dw-layout[data-size="4"] { grid-template-columns:repeat(2,minmax(0,1fr)) }
+.dw-layout[data-size="3"], .dw-layout[data-zoom=true] { grid-template-columns:minmax(0,2fr) minmax(0,1fr) }
+.dw-layout[data-size="3"][data-zoom=false] > :first-child { grid-row:span 2 }
+.dw-layout[data-zoom=true] > [data-main=true] { order:-1; grid-row:span 3 }
+.dw-layout[data-zoom=true][data-size="2"] > [data-main=true] { grid-row:span 1 }
+.dw-layout[data-zoom=true][data-size="3"] > [data-main=true] { grid-row:span 2 }
+.dw-layout[data-zoom=true] { grid-template-columns:minmax(0,3fr) minmax(0,1fr) }
+.dw-layout article { position:relative; display:flex; flex-direction:column; min-height:0; min-width:0; overflow:hidden;
+  border-radius:11px; border:1px solid var(--line); background:#03080d; container-type:inline-size }
+.dw-layout article:hover, .dw-layout article[data-main=true], .dw-layout article[data-moving=true] { border-color:var(--mint) }
+.dw-title { flex:none; gap:8px; padding:5px 7px; background:var(--card); font-size:13px }
+.dw-title strong { font-weight:600; flex-shrink:2 }
+.dw-title > :is(b,button,.dw-status) { flex-shrink:0 }
+.dw-title button { min-width:30px; padding:6px }
+.dw-title button:last-child:hover:not(:disabled), .desk-wall .dw-end { color:#ffbdba; background:#552c34 }
+.dw-status { margin-left:auto; display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted) }
+.dw-status i { border-radius:50%; width:7px; height:7px; background:#eeb96a }
+[data-phase=live] .dw-status i { background:var(--mint); box-shadow:0 0 10px #50efbc66 }
+[data-phase=error] .dw-status i { background:#ff8c87 }
+.desk-wall .dw-picture { flex:1; min-height:0; width:100%; padding:0; position:relative; cursor:zoom-in; border-radius:0 }
+[data-main=true] .dw-picture { cursor:zoom-out }
+.desk-wall .dw-picture:hover:not(:disabled) { background:black }
+.dw-picture video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none }
+.dw-state, .dw-stale { position:absolute; padding:5px 9px; color:var(--muted); font-size:13px }
+.dw-stale { bottom:7px; border-radius:6px; background:#291e0aee; color:#ffd58c }
+.dw-layout .dw-retry { position:absolute; top:calc(50% + 33px); left:50%; transform:translateX(-50%); background:var(--card) }
+.desk-wall .dw-hole { border:1px dashed #38526a; color:var(--muted) }
+.dw-stage footer { justify-content:space-between; color:var(--muted); font-size:12px }
+.dw-stage kbd { border:1px solid #45586b; padding:0 5px; border-radius:4px; background:var(--card) }
+.desk-wall .dw-note { position:absolute; z-index:3; top:10px; left:50%; transform:translateX(-50%); background:#4d361e; color:#ffe3bf }
+.dw-modal, .desk-wall .dw-shade { position:absolute; inset:0; z-index:4; background:#020812b8; display:grid; place-items:center }
+.dw-modal > div { max-width:420px; background:var(--card); border:1px solid var(--line); padding:22px; border-radius:16px }
+.dw-modal h3 { margin-top:0; font-size:20px }
+.desk-wall .dw-shade { z-index:1; width:100% }
+@container (max-width:440px) {
+  .dw-title { gap:3px; padding:3px; font-size:12px }
+  .dw-display { display:none }
+  .dw-status { font-size:0; gap:0 }
+}
+@container (max-width:220px) {
+  .dw-title b { width:16px; height:18px; font-size:11px }
+  .dw-title button { min-width:22px; padding:4px }
+  .dw-title strong { font-size:11px }
+}
+@media (max-width:950px) {
+  .desk-wall header { gap:6px; padding:8px }
+  .desk-wall header button span:not(.anticon), .dw-count span { display:none }
+  .desk-wall header strong { font-size:14px }
+  .dw-tools { gap:0 }
+}
+.desk-wall[data-mobile=true] aside { position:absolute; inset:0 auto 0 0; width:min(315px,88%) }
+.desk-wall[data-mobile=true] .dw-stage { padding:5px }
+.desk-wall[data-mobile=true] .dw-layout { gap:5px }
+@media (orientation:portrait) {
+  .dw-layout[data-size="2"][data-zoom=false] { grid-template-columns:minmax(0,1fr) }
+  .dw-layout[data-size="3"][data-zoom=false] { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .dw-layout[data-size="3"][data-zoom=false] > :first-child { grid-row:auto; grid-column:span 2 }
+  .dw-layout[data-zoom=true] { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-rows:2fr 1fr }
+  .dw-layout[data-zoom=true][data-size="3"] { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .dw-layout[data-zoom=true][data-size="2"] { grid-template-columns:minmax(0,1fr) }
+  .dw-layout[data-zoom=true][data-size] > [data-main=true] { grid-column:1/-1; grid-row:1 }
+}
+@media (max-height:520px) { .desk-wall { min-height:300px } .dw-symbol { display:none } }
+@container stage (aspect-ratio < 3/4) {
+  .dw-layout[data-zoom=false][data-size] { grid-template-columns:minmax(0,1fr) }
+  .dw-layout[data-size="3"][data-zoom=false] > :first-child { grid-column:auto; grid-row:auto }
+  .dw-layout[data-zoom=true][data-size] {
+    grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1.65fr);
+  }
+  .dw-layout[data-zoom=true] > [data-main=true] { grid-row:1; grid-column:1 }
+}
+@container stage (width < 560px) {
+  .dw-stage footer > span:first-child { display:none }
+  .dw-stage footer { font-size:11px }
+}
+@media (max-width:480px) {
+  .desk-wall header { padding:6px; gap:4px }
+  .desk-wall header button { padding:8px }
+  .desk-wall .dw-count { padding:4px 7px; white-space:nowrap }
+  .desk-wall header strong { font-size:13px }
+  .desk-wall .dw-tools { gap:0 }
+  .desk-wall .dw-modal > div { padding:14px }
+  .desk-wall .dw-note { left:5px; right:5px; transform:none }
+}
