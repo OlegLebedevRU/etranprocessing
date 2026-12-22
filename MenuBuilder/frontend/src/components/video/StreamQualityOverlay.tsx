@@ -32,7 +32,7 @@ export function StreamQualityOverlay({ stream, profile, codec, videoRef, monitor
   }, [stream, monitor]);
   useEffect(() => {
     setText("Измерение потока…");
-    return monitor.subscribe(({ stats, window: w }) => {
+    return monitor.subscribe(({ stats, window: w, presentation }) => {
       if (!w) {
         setText(stats ? "Измерение потока…" : "Метрики временно недоступны");
         return;
@@ -47,7 +47,9 @@ export function StreamQualityOverlay({ stream, profile, codec, videoRef, monitor
         "Приём " + number(w.mbps, 2) + " Мбит/с · потери " + number(w.loss === undefined ? undefined : w.loss * 100, 2) + "%",
         "Декод " + number(w.fps) + " · показ " + number(w.display) + " кадр/с",
         "Декод " + number(w.decodeMs) + " · буфер " + number(w.bufferMs) + " · обработка " + number(w.processingMs) + " мс",
-        "Пропуски " + number(w.dropped, 0) + " · замирания " + number(w.freezes, 0),
+        "Пропуски WebRTC " + number(w.dropped, 0) + " · плеер " + number(w.playbackDrops, 0) + " · замирания " + number(w.freezes, 0),
+        presentation && "От приёма до планового показа " + number(presentation.playoutMs, 0)
+          + " мс · опоздание вызова " + number(presentation.callbackLateMs, 0) + " мс",
         stats?.decoderImplementation, w.reason,
       ].filter(Boolean).join("\n"));
     });

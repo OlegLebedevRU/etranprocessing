@@ -24,6 +24,16 @@ async function pressure(p: DecoderQuality, q = desktop, single = alone, sample =
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it("separates player drops from RTP and decoder loss, ignores resets and small fluctuations", () => {
+  const a = { ...start, playbackDrops: 5 };
+  const b = { ...normal, displayed: 16, playbackDrops: 9 };
+  expect(interval(a, b)).toMatchObject({ playbackDrops: 4, dropped: 0, renderLimited: true, overloaded: false });
+  expect(interval(a, { ...b, playbackDrops: 1 })).toMatchObject({ display: undefined, renderLimited: false });
+  expect(interval(a, { ...b, playbackDrops: 6, displayed: 19 })?.renderLimited).toBe(false);
+  expect(interval(a, { ...b, packetsLost: 10 })?.renderLimited).toBe(false);
+  expect(interval(a, { ...slow, displayed: 5, playbackDrops: 10 })).toMatchObject({ overloaded: true, renderLimited: false });
+});
+
 it("normalizes counters, recognizes local overload and rejects loss, resets and long gaps", () => {
   expect(good.window).toMatchObject({ fps: 20, display: 19, decodeMs: 2, bufferMs: 15, processingMs: 20, overloaded: false });
   expect(bad.window).toMatchObject({ fps: 10, decodeMs: 40, overloaded: true });
@@ -43,7 +53,14 @@ it("samples once for all listeners, survives a missing report and stops with an 
   const off = monitor.subscribe(a);
   monitor.subscribe(b);
   const stop = monitor.start({ getVideoReceiveStats }, null);
-  await vi.advanceTimersByTimeAsync(1100);
+  await vi.advanceTimersByTimeAsync(10);
+  const frame = (receiveTime?: number) => ({ receiveTime, expectedDisplayTime: 300 } as VideoFrameCallbackMetadata);
+  monitor.observeFrame(320, frame(150));
+  monitor.observeFrame(290, frame(250));
+  monitor.observeFrame(330, frame());
+  monitor.observeFrame(310, frame(301));
+  await vi.advanceTimersByTimeAsync(1090);
+  expect(a.mock.calls[1][0].presentation).toEqual({ count: 2, playoutMs: 100, callbackLateMs: 10 });
   expect(a).toHaveBeenCalledTimes(2);
   expect(a.mock.calls[1][0]).toBe(b.mock.calls[1][0]);
   off();
@@ -53,6 +70,7 @@ it("samples once for all listeners, survives a missing report and stops with an 
   await vi.advanceTimersByTimeAsync(5000);
   expect(a).toHaveBeenCalledTimes(2);
   expect(b).toHaveBeenCalledTimes(3);
+  expect(b.mock.calls[2][0].presentation).toBeUndefined();
   expect(vi.getTimerCount()).toBe(0);
 });
 

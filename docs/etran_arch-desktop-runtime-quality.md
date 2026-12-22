@@ -6,6 +6,18 @@ changes still need combined browser acceptance. Existing START schemas
 and initial descriptors remain unchanged. Old agents keep ordinary streaming
 without mandatory adaptation. No migration is required.
 
+### Receiver measurements in the portal candidate
+
+The shared monitor reads WebRTC framesDropped and the video element's
+droppedVideoFrames independently once per sample. They can overlap and must
+never be summed. Suppress display deltas after a counter reset or a hidden
+interval. At five decoded frames per second or above with less than 1% packet
+loss, a deficit of at least two frames and either a display rate under 70%
+of decoded frames or player drops of at least two frames and 15% of decoded
+frames indicate display pressure. Decoder overload takes precedence. The
+existing policy still requires sustained evidence and exclusive ownership
+before changing source quality. One skipped frame cannot trigger a reduction.
+
 ## Authority and lifecycle
 
 Only the original desktop START initiator may request a bitrate change. The

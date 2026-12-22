@@ -1,3 +1,4 @@
+import { pointerMoves } from "../utils/pointerMoves";
 import { openPortalChannel, type PortalChannel } from "../utils/portalSocket";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notification } from "antd";
@@ -63,11 +64,6 @@ export function useRemoteControl({
   // Track currently held keys for safe release on teardown
   const pressedKeysRef = useRef<Set<number>>(new Set());
 
-  // Pending move throttling
-  const lastMoveSentTimeRef = useRef<number>(0);
-  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
-  const moveTimerRef = useRef<ReturnType<typeof setTimeout>>(null);
-
   // Pending click promises (client_ref -> resolver)
   const pendingClicksRef = useRef<
     Map<
@@ -78,14 +74,6 @@ export function useRemoteControl({
       }
     >
   >(new Map());
-
-  const clearMoveThrottle = () => {
-    if (moveTimerRef.current) {
-      clearTimeout(moveTimerRef.current);
-      moveTimerRef.current = null;
-    }
-    pendingMoveRef.current = null;
-  };
 
   const clearPendingClicks = () => {
     pendingClicksRef.current.forEach(({ resolve, timer }) => {
@@ -104,9 +92,13 @@ export function useRemoteControl({
     return false;
   }, []);
 
+  const moves = useMemo(() => pointerMoves((x, y) => {
+    sendWsMessage({ type: "pointer_move", x, y });
+  }), [sendWsMessage]);
+
   const disable = useCallback(
     async (reason = "normal") => {
-      clearMoveThrottle();
+      moves.cancel();
       ++attempt.current;
       cancelHello.current?.();
       cancelHello.current = null;
@@ -157,7 +149,7 @@ export function useRemoteControl({
       }
 
     },
-    []
+    [moves]
   );
 
   const inputHeartbeat = useCallback((id: string) => {
@@ -413,6 +405,7 @@ export function useRemoteControl({
   const sendKey = useCallback(
     (kind: "down" | "up" | "press", vk: number, text?: string) => {
       if (status !== "active" || streamMode !== "desktop") return false;
+      moves.flush();
       if (kind === "down") {
         pressedKeysRef.current.add(vk);
       } else if (kind === "up") {
@@ -425,7 +418,7 @@ export function useRemoteControl({
         text,
       });
     },
-    [status, streamMode, sendWsMessage]
+    [status, streamMode, sendWsMessage, moves]
   );
 
   const sendMove = useCallback(
@@ -435,32 +428,9 @@ export function useRemoteControl({
       const clampedX = Math.max(0, Math.min(65535, Math.round(x)));
       const clampedY = Math.max(0, Math.min(65535, Math.round(y)));
 
-      const now = Date.now();
-      const throttleIntervalMs = 100; // <= 10 moves per second
-
-      pendingMoveRef.current = { x: clampedX, y: clampedY };
-
-      if (now - lastMoveSentTimeRef.current >= throttleIntervalMs) {
-        lastMoveSentTimeRef.current = now;
-        sendWsMessage({ type: "pointer_move", x: clampedX, y: clampedY });
-        pendingMoveRef.current = null;
-      } else if (!moveTimerRef.current) {
-        const remaining = throttleIntervalMs - (now - lastMoveSentTimeRef.current);
-        moveTimerRef.current = setTimeout(() => {
-          moveTimerRef.current = null;
-          lastMoveSentTimeRef.current = Date.now();
-          if (pendingMoveRef.current) {
-            sendWsMessage({
-              type: "pointer_move",
-              x: pendingMoveRef.current.x,
-              y: pendingMoveRef.current.y,
-            });
-            pendingMoveRef.current = null;
-          }
-        }, remaining);
-      }
+      moves.move(clampedX, clampedY);
     },
-    [status, streamMode, sendWsMessage]
+    [status, streamMode, moves]
   );
 
   const sendConfirmed = useCallback(
@@ -505,31 +475,34 @@ export function useRemoteControl({
   );
 
   const sendClick = useCallback((x: number, y: number, button: "left" | "right" = "left") => {
-    clearMoveThrottle();
+    moves.cancel();
     const clamp = (n: number) => Math.max(0, Math.min(65535, Math.round(n)));
     return sendConfirmed({ type: "mouse_click", x: clamp(x), y: clamp(y), button });
-  }, [sendConfirmed]);
+  }, [sendConfirmed, moves]);
 
-  const sendShortcut = useCallback((action: "f12" | "alt_f4" | "win_d") =>
-    sendConfirmed({ type: "shortcut_action", action }), [sendConfirmed]);
+  const sendShortcut = useCallback((action: "f12" | "alt_f4" | "win_d") => {
+    moves.flush();
+    return sendConfirmed({ type: "shortcut_action", action });
+  }, [sendConfirmed, moves]);
 
   const sendDrag = useCallback(
     (x: number, y: number, toX: number, toY: number) => {
       if (status !== "active" || streamMode !== "desktop") return false;
-      clearMoveThrottle();
+      moves.cancel();
       return sendWsMessage({
         type: "mouse_drag", x, y, to_x: toX, to_y: toY,
       });
     },
-    [status, streamMode, sendWsMessage]
+    [status, streamMode, sendWsMessage, moves]
   );
 
   const sendWheel = useCallback(
     (x: number, y: number, delta: number) => {
       if (status !== "active" || streamMode !== "desktop") return false;
+      moves.cancel();
       return sendWsMessage({ type: "mouse_wheel", x, y, delta });
     },
-    [status, streamMode, sendWsMessage]
+    [status, streamMode, sendWsMessage, moves]
   );
 
   // Auto-disable when session stops

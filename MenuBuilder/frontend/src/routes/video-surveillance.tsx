@@ -50,6 +50,7 @@ import { hasPermission, PERMISSION_VIDEO_VIEW } from "../utils/permissions";
 import { CameraPicker } from "../components/video/CameraPicker";
 import { getCameraName, getDisplayName } from "../components/video/SourceSelector";
 import { VideoToolbar } from "../components/video/VideoToolbar";
+import { ProxyHelp } from "../components/video/ProxyHelp";
 import { VideoPlayerScreen } from "../components/video/VideoPlayerScreen";
 import type { StreamStage } from "../components/video/StreamControls";
 import RefusalReasonCard from "../components/RefusalReasonCard";
@@ -1119,6 +1120,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           terminalNames={terminalNames} selectedDevice={selectedDevice} loading={loadingDevices} onRefresh={loadDevices}
           onSelectDevice={d => void selectDevice(d)} /></div>}
         {!cameraOnly && <nav aria-label="Навигация по экранам">
+          <ProxyHelp />
           {!isMobile && <Button onClick={() => setTreeVisible(v => !v)}>{treeVisible ? "Скрыть дерево" : "Показать дерево"}</Button>}
           <Button loading={loadingDevices} disabled={busy || !!showPlayer}
             onClick={() => void loadDevices()}>Обновить список</Button>
@@ -1198,6 +1200,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                   ? <div className="camera-operation-notice" role="status">Битрейт временно снижен для уменьшения задержки</div>
                   : <Alert type="warning" showIcon message="Качество временно снижено для уменьшения задержки" />)}
               {showPlayer && <VideoPlayerScreen
+                monitor={monitor}
                 qualityOverlay={(!cameraOnly || showCameraStats) && activeStream?.stream_instance_id ? <StreamQualityOverlay
                   stream={activeStream.stream_instance_id} profile={cameraOnly ? undefined : activeStream.descriptor?.profile_id}
                   codec={activeStream.descriptor?.tracks[0]?.codec} videoRef={videoRef} monitor={monitor} quality={runtimeQuality} /> : null}

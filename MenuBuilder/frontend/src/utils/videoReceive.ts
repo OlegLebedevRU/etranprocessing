@@ -1,7 +1,7 @@
 import type { JanusStreamingClient, VideoReceiveStats } from "../api/janusClient";
 import type { MediaPathProfile } from "./mediaPath";
 
-export type Sample = VideoReceiveStats & { displayed?: number };
+export type Sample = VideoReceiveStats & { displayed?: number; playbackDrops?: number };
 const delta = (a?: number, b?: number) =>
   a !== undefined && b !== undefined && a >= b ? a - b : undefined;
 const mean = (seconds?: number, count?: number) => seconds !== undefined && count ? seconds * 1000 / count : undefined;
@@ -17,7 +17,9 @@ export function interval(a: Sample | null, b: Sample | null) {
   const lost = delta(b.packetsLost, a.packetsLost);
   if (decoded === undefined || b.framesReceived !== undefined && frames === undefined) return;
   const bytes = delta(b.bytesReceived, a.bytesReceived);
-  const shown = delta(b.displayed, a.displayed);
+  const playbackDrops = delta(b.playbackDrops, a.playbackDrops);
+  const shown = b.playbackDrops !== undefined && playbackDrops === undefined
+    ? undefined : delta(b.displayed, a.displayed);
   const dropped = delta(b.framesDropped, a.framesDropped);
   const freezes = delta(b.freezeCount, a.freezeCount);
   const decodeMs = mean(delta(b.totalDecodeTime, a.totalDecodeTime), decoded);
@@ -32,24 +34,39 @@ export function interval(a: Sample | null, b: Sample | null) {
     && decodeMs !== undefined && decodeMs * input >= 500;
   // Decoding may keep up while the compositor discards frames. Allow a frame
   // either side of the sampling boundary and never count a paused element.
-  const renderLimited = fps >= 5 && shown !== undefined && decoded - shown >= 2
-    && shown < decoded * 0.7 && loss !== undefined && loss < 0.01;
+  const renderLimited = !overloaded && fps >= 5 && shown !== undefined && decoded - shown >= 2
+    && (shown < decoded * 0.7 || (playbackDrops ?? 0) >= Math.max(2, decoded * 0.15))
+    && loss !== undefined && loss < 0.01;
   const congested = loss !== undefined && loss >= 0.02
     && ((bufferMs ?? 0) >= 150 || (freezes ?? 0) > 0);
   const reason = packets === 0 ? "Нет данных RTP" : loss !== undefined && loss >= 0.01 ? "Потери сети"
     : frames === 0 ? "Ожидание полного кадра" : overloaded ? "Перегрузка декодера"
     : !decoded ? "Ожидание декодирования" : renderLimited ? "Перегрузка показа" : shown === 0 ? "Нет показа" : undefined;
-  return { fps, frames, dropped, freezes, decodeMs, bufferMs, processingMs, loss, overloaded, renderLimited, congested, reason,
+  return { fps, frames, dropped, playbackDrops, freezes, decodeMs, bufferMs, processingMs, loss, overloaded, renderLimited, congested, reason,
     display: shown === undefined ? undefined : shown / seconds,
     mbps: bytes === undefined ? undefined : bytes * 8 / seconds / 1e6 };
 }
 
 export type ReceiveWindow = ReturnType<typeof interval>;
 export type Observation = { stats: Sample | null; window: ReceiveWindow; visible: boolean;
+  presentation?: { count: number; playoutMs: number; callbackLateMs: number };
   viewport?: { width: number; height: number; native?: boolean } };
 type Listener = (value: Observation) => void;
 
 export class VideoReceiveMonitor {
+  private count = 0;
+  private playout = 0;
+  private late = 0;
+
+  // Reuse the freshness callback. Both timestamps use the browser's clock.
+  observeFrame(now: number, frame: VideoFrameCallbackMetadata & { receiveTime?: number }) {
+    const received = frame.receiveTime, expected = frame.expectedDisplayTime;
+    if (received === undefined || !Number.isFinite(expected - received) || received > expected) return;
+    this.count++;
+    this.playout += expected - received;
+    this.late += Math.max(0, now - expected);
+  }
+
   private profiles = new Set<(profile: MediaPathProfile) => void>();
   onProfile(listener: (profile: MediaPathProfile) => void) {
     this.profiles.add(listener);
@@ -81,8 +98,13 @@ export class VideoReceiveMonitor {
         native: video?.dataset.nativeSize === "true",
       } : undefined;
       const playback = visible && video?.getVideoPlaybackQuality?.();
-      const stats = raw && { ...raw, displayed: playback ? playback.totalVideoFrames - playback.droppedVideoFrames : undefined };
-      const value = { stats, window: visible ? interval(previous, stats) : undefined, visible, viewport };
+      const stats = raw && { ...raw, displayed: playback ? playback.totalVideoFrames - playback.droppedVideoFrames : undefined,
+        playbackDrops: playback ? playback.droppedVideoFrames : undefined };
+      const window = visible ? interval(previous, stats) : undefined;
+      const presentation = window && this.count ? { count: this.count,
+        playoutMs: this.playout / this.count, callbackLateMs: this.late / this.count } : undefined;
+      this.count = this.playout = this.late = 0;
+      const value = { stats, window, presentation, visible, viewport };
       previous = visible ? stats : null;
       timer = setTimeout(tick, 1000);
       for (const listener of this.listeners) listener(value);
