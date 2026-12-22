@@ -12,14 +12,16 @@ RUN curl --fail --location --retry 3 \
     && echo 'b7e7d3072c5a513439fea13b9a32e3c4b6065f2f527946dafc1d29d429c21198  janus-source.tar.gz' | sha256sum -c - \
     && mkdir source && tar -xzf janus-source.tar.gz --strip-components=1 -C source
 WORKDIR /build/source
-RUN ./autogen.sh && ./configure --prefix=/usr/local \
+COPY video-rtp.patch /build/
+RUN patch --fuzz=0 -p1 < /build/video-rtp.patch \
+    && ./autogen.sh && ./configure --prefix=/usr/local \
       --disable-docs --disable-all-plugins --enable-plugin-streaming \
       --disable-all-transports --enable-rest --enable-websockets \
       --disable-all-handlers --disable-all-loggers --enable-data-channels \
       --enable-libsrtp2 \
     && make -j2 && make install && make configs \
     && mkdir -p /usr/local/share/l4media \
-    && cp COPYING /build/janus-source.tar.gz /usr/local/share/l4media/
+    && cp COPYING /build/janus-source.tar.gz /build/video-rtp.patch /usr/local/share/l4media/
 
 FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \

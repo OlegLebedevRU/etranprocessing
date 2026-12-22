@@ -1,3 +1,4 @@
 **
 !Dockerfile
+!video-rtp.patch
 !private-config-entrypoint.sh

@@ -1,0 +1,24 @@
+--- a/src/plugins/janus_streaming.c
++++ b/src/plugins/janus_streaming.c
+@@ -7944,3 +7944,18 @@
+-	/* Create the stream */
+-	janus_network_address nil;
+-	janus_network_address_nullify(&nil);
++	/* Linux doubles SO_RCVBUF. Limit the change to incoming video RTP. */
++	if(mtype == JANUS_STREAMING_MEDIA_VIDEO) {
++		const int target = 364 * 1024, request = target / 2;
++		for(guint i = 0; i < G_N_ELEMENTS(fd); i++) {
++			if(fd[i] < 0)
++				continue;
++			int actual = 0;
++			socklen_t len = sizeof(actual);
++			if(getsockopt(fd[i], SOL_SOCKET, SO_RCVBUF, &actual, &len) < 0 ||
++					(actual < target && (setsockopt(fd[i], SOL_SOCKET, SO_RCVBUF, &request, sizeof(request)) < 0 ||
++					getsockopt(fd[i], SOL_SOCKET, SO_RCVBUF, &actual, &len) < 0 || actual < target))) {
++				JANUS_LOG(LOG_WARN, "Video RTP receive buffer below target or unavailable (%d/%d)\n", actual, target);
++			}
++		}
++	}
++	/* Create the stream */
++	janus_network_address nil;
++	janus_network_address_nullify(&nil);
