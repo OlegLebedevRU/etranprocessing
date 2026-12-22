@@ -177,3 +177,124 @@ for (const mode of ["picker", "blocked", "unsupported"] as const) test(`verified
   if (mode === "picker") expect(await page.evaluate(() => ({ saved: (window as any).saved, closed: (window as any).saveClosed }))).toEqual({ saved: "abc", closed: true });
   else { const file = await download!; expect(file.suggestedFilename()).toBe("report.txt"); expect(await file.failure()).toBeNull(); }
 });
+
+test("page filter, sorting and keyboard do not dispatch RPC; history restores the page", async ({ page }) => {
+  const calls = await portal(page, "l4desk");
+  const navigation: number[] = [];
+  await page.route("**/navigation", async route => {
+    const { offset } = route.request().postDataJSON();
+    navigation.push(offset);
+    await route.fulfill({ json: { state: "completed", has_more: !offset, entries: [
+      { name: "Reports", directory: true, size_bytes: 0 },
+      { name: "report.txt", directory: false, size_bytes: 3 },
+      { name: "notes.txt", directory: false, size_bytes: 1 },
+    ] } });
+  });
+  await openDisk(page);
+  await page.getByRole("button", { name: "Следующая страница" }).click();
+  await expect(page.getByRole("button", { name: "Предыдущая страница" })).toBeEnabled();
+  await page.keyboard.press("Control+f");
+  const filter = page.getByLabel("Фильтр на странице");
+  await expect(filter).toBeFocused();
+  await filter.fill("NOTES");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await filter.clear();
+  await page.getByRole("columnheader", { name: /Размер/ }).click();
+  await expect(page.locator("tbody tr").nth(1)).toContainText("notes.txt");
+  await page.locator("tbody tr").first().press("ArrowDown");
+  await expect(page.locator("tbody tr").nth(1)).toBeFocused();
+  expect(navigation).toEqual([0, 64]);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Путь к каталогу")).toHaveValue("C:\\Reports");
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(page.getByLabel("Путь к каталогу")).toHaveValue("C:\\");
+  expect(navigation).toEqual([0, 64, 0, 64]);
+  await page.keyboard.press("Alt+ArrowRight");
+  await expect(page.getByLabel("Путь к каталогу")).toHaveValue("C:\\Reports");
+  await page.getByRole("navigation", { name: "Каталоги" }).getByTitle("C:\\", { exact: true }).click();
+  await expect(page.getByLabel("Путь к каталогу")).toHaveValue("C:\\");
+  expect(calls.filter(call => call.path.endsWith("/readiness-probes"))).toHaveLength(1);
+});
+
+test("compact layout, read-only drive and safe manual path", async ({ page }) => {
+  const calls = await portal(page, "classic");
+  await page.route("**/readiness-probes", route => route.fulfill({ json: {
+    request_id: route.request().postDataJSON().request_id, available: true, state: "ready", write_available: false,
+  } }));
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.keyboard.press("Control+k");
+  const query = page.getByLabel("Поиск терминала");
+  await expect(query).toBeFocused();
+  await query.fill("fixture10");
+  await query.press("Enter");
+  await page.getByRole("button", { name: "C:\\", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Загрузить файл" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Скачать" })).toBeInViewport();
+  await page.getByTitle("На весь экран").click();
+  await expect(page.locator(".fm")).toHaveAttribute("data-full", "true");
+  expect(await page.locator(".fm-scroll").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".fm")).toHaveAttribute("data-full", "false");
+  await page.getByLabel("Путь к каталогу").fill("E:\\outside");
+  await page.getByLabel("Путь к каталогу").press("Enter");
+  await expect(page.getByRole("alert")).toContainText("вне доступных");
+  expect(calls.filter(call => call.path.endsWith("/navigation"))).toHaveLength(1);
+});
+
+test("console reuses terminal search without starting a lease", async ({ page }) => {
+  const calls = await portal(page, "classic");
+  await page.goto("/console");
+  await page.keyboard.press("Control+k");
+  const query = page.getByLabel("Поиск терминала");
+  await query.fill("fixture11");
+  await query.press("Enter");
+  await expect(page).toHaveURL(/device_id=11/);
+  expect(calls.some(call => call.path.endsWith("/sessions"))).toBe(false);
+});
+
+
+test("confirmed upload followed by failed listing releases modal and never replays upload", async ({ page }) => {
+  const calls = await portal(page, "l4desk");
+  await openDisk(page);
+  let writes = 0;
+  await page.route("**/navigation", route => route.fulfill({ json: { state: "failed" } }));
+  await page.route("**/operations/*/manifest", route => route.fulfill({ json: {
+    url: "https://storage.example.invalid/upload", headers: {},
+  } }));
+  await page.route("https://storage.example.invalid/**", async route => {
+    if (route.request().method() === "PUT") writes++;
+    await route.fulfill({ body: "", headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "PUT" } });
+  });
+  await page.locator('.fm input[type="file"]').setInputFiles({ name: "test.txt", mimeType: "text/plain", buffer: Buffer.from("abc") });
+  await expect(page.getByRole("alert")).toContainText("Файл записан");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(writes).toBe(1);
+  expect(calls.filter(call => call.body?.action === "stop")).toHaveLength(1);
+  expect(calls.filter(call => call.body?.action === "cancel")).toHaveLength(0);
+  await expect(page.getByRole("tree").getByText("C:\\")).toHaveCount(0);
+  await page.getByRole("tree").getByText("11", { exact: true }).click();
+  await expect(page.getByText("Монопольный сеанс", { exact: true })).toBeVisible();
+});
+
+test("active session verifies renewals without reloading the fleet", async ({ page }) => {
+  await page.clock.install();
+  const calls = await portal(page, "l4desk");
+  await openDisk(page);
+  const inventories = () => calls.filter(c => c.path === "/api/settings/terminals").length;
+  const before = inventories();
+  let snapshots = 0;
+  await page.route("**/operations/22222222*", async route => {
+    snapshots++;
+    await route.fulfill({ json: { state: "active", applied_expires_at: new Date(Date.now() + 120000).toISOString() } });
+  });
+  for (let i = 1; i <= 6; i++) {
+    await page.clock.fastForward(15001);
+    await expect.poll(() => snapshots).toBe(i);
+  }
+  expect(inventories()).toBe(before);
+  expect(calls.filter(c => c.body?.action === "renew")).toHaveLength(6);
+  expect(calls.filter(c => c.path.endsWith("/readiness-probes"))).toHaveLength(1);
+  await page.getByRole("button", { name: "Завершить сеанс" }).click();
+  await expect.poll(inventories).toBeGreaterThan(before);
+});

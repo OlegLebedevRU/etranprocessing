@@ -17,6 +17,7 @@ from app.database import get_db
 from app.routers.video import _verify_device_access
 from app.security.permissions import require_permission
 from app.services.iot_client import iot_client
+from app.services.service_http import service_client
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,7 @@ async def upstream(
     if not base or not key:
         raise HTTPException(503, detail={"code": "fm_unconfigured"})
     try:
-        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+        async with service_client(timeout=8) as client:
             response = await client.request(
                 "POST" if body is not None else "GET",
                 f"{base.rstrip('/')}{prefix}{path}",
@@ -145,19 +146,24 @@ async def upstream(
         raise HTTPException(503, detail={"code": "fm_control_unavailable"}) from exc
 
 
-async def readiness_for(device_id: int, headers: dict[str, str]) -> dict:
-    result = await upstream("pb", f"/devices/{device_id}/readiness", headers)
+async def _mqtt_available(device_id: int, org_id: int) -> bool:
     try:
-        device = await iot_client.get_console_device(
-            device_id, int(headers["X-Org-Id"])
-        )
+        device = await iot_client.get_console_device(device_id, org_id)
         connection = (device or {}).get("connection") or {}
-        mqtt = bool(
+        return bool(
             connection.get("svc_connect") is True
             and connection.get("is_svc_available") is True
         )
     except httpx.HTTPError, HTTPException:
-        mqtt = False
+        return False
+
+
+async def readiness_for(device_id: int, headers: dict[str, str]) -> dict:
+    org_id = int(headers["X-Org-Id"])
+    result, mqtt = await asyncio.gather(
+        upstream("pb", f"/devices/{device_id}/readiness", headers),
+        _mqtt_available(device_id, org_id),
+    )
     result["mqtt_available"] = mqtt
     result["available"] = result.get("available") is True and mqtt
     if not mqtt and result.get("state") == "ready":
@@ -175,7 +181,9 @@ async def readiness(
 ):
     terminal = await _verify_device_access(device_id, user, db)
     response.headers["Cache-Control"] = "no-store"
-    return await readiness_for(device_id, actor(user, terminal.org_id, x_fm_view_id))
+    headers = actor(user, terminal.org_id, x_fm_view_id)
+    await db.rollback()
+    return await readiness_for(device_id, headers)
 
 
 @router.post("/devices/{device_id}/sessions")
@@ -309,6 +317,7 @@ async def status(
 ):
     terminal = await _verify_device_access(device_id, user, db)
     headers = actor(user, terminal.org_id, x_fm_view_id)
+    await db.rollback()
     result = await upstream("pb", f"/operations/{identifier}", headers)
     owned = await upstream("iot", f"/sessions/{result['lease_id']}", headers)
     if owned.get("device_id") != device_id:
@@ -357,6 +366,8 @@ async def signal(
     )
     headers = actor(user, terminal.org_id, x_fm_view_id)
     closing_query = "?closing=true" if body.action in ("stop", "cancel") else ""
+    if closing_query:
+        await db.rollback()
     lease = await upstream("iot", f"/sessions/{identifier}{closing_query}", headers)
     if lease.get("device_id") != device_id:
         raise HTTPException(404, "Session not found")
