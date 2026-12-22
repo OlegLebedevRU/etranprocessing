@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
@@ -20,6 +20,16 @@ from app.services.iot_client import iot_client
 from app.services.service_http import service_client
 
 logger = logging.getLogger(__name__)
+PROBE_WAIT_SECONDS = 7
+
+
+def probe_deadline(expires_at: str, now: datetime) -> str:
+    # Legacy L4Con compares integer seconds and rejects more than 10 s.
+    # Cap dispatch at the portal wait budget, never extend the PB deadline.
+    deadline = datetime.fromisoformat(expires_at)
+    if deadline.tzinfo is None or deadline <= now:
+        raise HTTPException(409, detail={"code": "fm_probe_timeout"})
+    return min(deadline, now + timedelta(seconds=PROBE_WAIT_SECONDS)).isoformat()
 
 
 def drain_seconds(expires_at: str) -> int:
@@ -280,13 +290,16 @@ async def probe(
             "iot",
             f"/devices/{device_id}/readiness-probes",
             headers,
-            {"request_id": str(body.request_id), "expires_at": pending["expires_at"]},
+            {
+                "request_id": str(body.request_id),
+                "expires_at": probe_deadline(pending["expires_at"], datetime.now(UTC)),
+            },
         )
     # No connection is held during this finite wait; PB calls each commit/close.
     try:
         from app.services import portal_changes
 
-        async with asyncio.timeout(7):
+        async with asyncio.timeout(PROBE_WAIT_SECONDS):
             with portal_changes.subscribe(org_id, device_id, terminal_id) as watch:
                 for _ in range(14):
                     result = await upstream(
