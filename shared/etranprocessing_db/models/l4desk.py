@@ -255,6 +255,7 @@ class L4DeskRemoteSession(Base):
         Index(
             "l4desk_session_camera_uq",
             "terminal_id",
+            "session_type",
             unique=True,
             postgresql_where=text(
                 "state IN ('reserved', 'start_requested', 'active', 'stop_requested') AND media_channel IN ('exclusive','camera')"
@@ -266,6 +267,7 @@ class L4DeskRemoteSession(Base):
         Index(
             "l4desk_session_desktop_uq",
             "terminal_id",
+            "session_type",
             unique=True,
             postgresql_where=text(
                 "state IN ('reserved', 'start_requested', 'active', 'stop_requested') AND media_channel IN ('exclusive','desktop')"

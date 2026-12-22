@@ -218,7 +218,7 @@ async def test_matrix_status_and_read_endpoints(
 
 
 @pytest.mark.anyio
-async def test_console_lease_denies_role_three(
+async def test_console_lease_allows_own_tenant_operator(
     mock_db_session,
     superuser_token,
     admin_token,
@@ -254,15 +254,15 @@ async def test_console_lease_denies_role_three(
                 headers={"Authorization": f"Bearer {admin_token}"},
             )
             assert r_admin.status_code == 403
-            assert "role 1 or 5" in r_admin.json()["detail"]
+            assert "role 1, 3 or 5" in r_admin.json()["detail"]
 
-            # 3. Operator (role 3) -> 403
+            # 3. Operator (role 3) -> 201
             r_op = await client.post(
                 "/api/v1/video/devices/1/control/lease",
                 json={"scope": "console"},
                 headers={"Authorization": f"Bearer {operator_token}"},
             )
-            assert r_op.status_code == 403
+            assert r_op.status_code == 201
 
             # 4. Viewer (role 4) -> 403
             r_v = await client.post(

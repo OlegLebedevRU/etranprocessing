@@ -221,15 +221,21 @@ def rejects(connection, model, values):
 @pytest.mark.parametrize(
     "state", ["reserved", "start_requested", "active", "stop_requested"]
 )
-def test_console_video_share_one_reservation(connection, state):
+def test_console_video_have_independent_reservations(connection, state):
     connection.execute(
         insert(L4DeskRemoteSession).values(**session_values(state=state, active_at=NOW))
     )
-    rejects(
-        connection,
-        L4DeskRemoteSession,
-        session_values(id=2, operation_id="session-2", session_type="video"),
+    connection.execute(
+        insert(L4DeskRemoteSession).values(
+            **session_values(id=2, operation_id="session-2", session_type="video")
+        )
     )
+    for kind in ("console", "video"):
+        rejects(
+            connection,
+            L4DeskRemoteSession,
+            session_values(id=3, operation_id="session-3", session_type=kind),
+        )
     connection.execute(
         update(L4DeskRemoteSession)
         .where(L4DeskRemoteSession.id == 1)
@@ -237,7 +243,7 @@ def test_console_video_share_one_reservation(connection, state):
     )
     connection.execute(
         insert(L4DeskRemoteSession).values(
-            **session_values(id=2, operation_id="session-2", session_type="video")
+            **session_values(id=4, operation_id="session-4", session_type="console")
         )
     )
     rejects(

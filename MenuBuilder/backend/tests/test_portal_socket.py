@@ -36,7 +36,7 @@ def test_independent_channels_share_transport_and_fail_closed():
         assert socket.receive_json() == {"id": 2, "op": "data", "data": "second"}
 
 
-def test_console_admission_requires_explicit_lease_for_both_roles():
+def test_console_admission_requires_explicit_lease_for_permitted_roles():
     from uuid import uuid4
 
     from app.auth import get_current_user
@@ -60,7 +60,7 @@ def test_console_admission_requires_explicit_lease_for_both_roles():
         "x-forwarded-proto": "http",
         "x-original-uri": uri,
     }
-    for role in (1, 5):
+    for role in (1, 3, 5):
         user["role_id"] = role
         assert (
             client.get(path, headers=headers).headers["x-console-session"]
@@ -72,6 +72,17 @@ def test_console_admission_requires_explicit_lease_for_both_roles():
             ).status_code
             == 403
         )
-    for role in (2, 3, 4):
+        if role != 1:
+            assert (
+                client.get(
+                    path,
+                    headers={
+                        **headers,
+                        "x-original-uri": uri.replace("org_id=7", "org_id=9"),
+                    },
+                ).status_code
+                == 403
+            )
+    for role in (2, 4):
         user["role_id"] = role
         assert client.get(path, headers=headers).status_code == 403

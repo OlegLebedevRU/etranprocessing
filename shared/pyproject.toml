@@ -41,6 +41,8 @@ include = [
     "/docs/l4desk/schema-v037.md",
     "/docs/l4desk/schema-v038.json",
     "/docs/l4desk/schema-v038.md",
+    "/docs/l4desk/schema-v039.json",
+    "/docs/l4desk/schema-v039.md",
 ]
 
 [dependency-groups]

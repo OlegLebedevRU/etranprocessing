@@ -43,9 +43,11 @@ RPC: 7001 exec, 7002 cancel, 7003 ping, 7004 session keepalive; 7000/7005 опи
 - Неинтерактивное выполнение с TTL/output cap; нет бесконечной shell-сессии через probe.
 - Device identity не получает права server publisher; lease bypass запрещён.
 - Поля console не заменять command_id/lease_id от ctl; корреляция по schema метода.
-- `l4desk_owner` может открыть console только в своём tenant с явным console lease;
-  диагностика сверяет SN, tenant, владельца, browser session и роль аренды.
-  Неявная console lease доступна только `superuser`.
+- Роли 1, 3 и 5 получают явный console lease. Для 3 и 5 только свой tenant.
+  Шлюз и app1 проверяют допуск, SN, tenant, пользователя и сессию портала.
+  Миграция 039 и отдельный слот app1 разрешают параллельное видео только
+  этому владельцу и сессии. Файловый менеджер остаётся монопольным.
+  Tank extra_service и переключатель журнала описаны в runbook §5.2.
 
 ## State machine
 task announced → parameters requested → running/output(seq) → eof + final result;
