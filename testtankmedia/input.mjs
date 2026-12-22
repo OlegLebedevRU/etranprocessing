@@ -21,11 +21,14 @@ export async function exerciseInput(tab, sessions, idle) {
         opened = new Set(),
         hello = new Set(),
         pending = new Map(),
-        samples = [],
+        clicks = [],
+        keys = [],
         dispatch = [],
         outside = [],
         confirmed = new Set(),
-        groups = new Map();
+        groups = [];
+      // Portal limit is 16 channels. Reserve one concurrent renewal per control.
+      const groupSize = 8;
       let timer,
         failed = "",
         tick = 0,
@@ -35,7 +38,7 @@ export async function exerciseInput(tab, sessions, idle) {
         stopped = true;
         clearInterval(timer);
         for (const c of clients) c.channel.close();
-        for (const g of groups.values()) g.stop();
+        for (const g of groups) g.stop();
       };
       window.tankEndInput = finish;
       const label = document.createElement("b");
@@ -46,7 +49,7 @@ export async function exerciseInput(tab, sessions, idle) {
           "Эмуляция ввода · " +
             moves +
             " движений · " +
-            samples.length +
+            (clicks.length + keys.length) +
             " подтверждений";
       };
       const fail = (reason) => {
@@ -57,25 +60,29 @@ export async function exerciseInput(tab, sessions, idle) {
         }
       };
       const start = performance.now();
-      for (let i = 0; i < sessions.length; i += 5) {
+      for (let i = 0; i < sessions.length; i += groupSize) {
         const portal = await import(script + "#" + i);
-        groups.set(i, { portal, stop: portal.attachPortalSocket() });
+        groups.push({ portal, stop: portal.attachPortalSocket(), timing: {} });
       }
       await Promise.all(
         sessions.map(
           ({ device, lease }, i) =>
             new Promise((resolve, reject) => {
-              const { portal } = groups.get(i - (i % 5));
+              const group = Math.floor(i / groupSize);
+              const { portal, timing } = groups[group];
               const channel = portal.openPortalChannel({
                 channel: "control",
                 device,
                 lease,
               });
               clients.push({ device, lease, channel, portal });
-              channel.onopen = () => opened.add(i);
+              channel.onopen = () => {
+                opened.add(i);
+                timing.openMs = Math.round(performance.now() - start);
+              };
               const timeout = setTimeout(() => {
                 reject(Error("control hello timeout open=" + opened.size +
-                  " hello=" + hello.size + " group=" + Math.floor(i / 5)));
+                  " hello=" + hello.size + " group=" + group));
               }, 7000);
               channel.onclose = () => {
                 clearTimeout(timeout);
@@ -86,6 +93,7 @@ export async function exerciseInput(tab, sessions, idle) {
                 const msg = JSON.parse(data);
                 if (msg.type === "hello" && msg.lease_id === lease) {
                   hello.add(i);
+                  timing.helloMs = Math.round(performance.now() - start);
                   channel.send(JSON.stringify({ type: "input_heartbeat" }));
                   clearTimeout(timeout);
                   resolve();
@@ -98,13 +106,14 @@ export async function exerciseInput(tab, sessions, idle) {
                 if (
                   !entry ||
                   entry.device !== device ||
+                  entry.reply !== msg.type ||
                   msg.result !== "injected"
                 )
                   return fail(msg.code || "invalid ACK");
                 pending.delete(msg.client_ref);
                 confirmed.add(device);
                 const elapsed = performance.now() - entry.start;
-                samples.push(elapsed);
+                (msg.type === "key_result" ? keys : clicks).push(elapsed);
                 // Compare durations for the same ACK. Clock origins differ.
                 if (Number.isSafeInteger(msg.latency_ms) && msg.latency_ms >= 0) {
                   dispatch.push(msg.latency_ms);
@@ -128,11 +137,14 @@ export async function exerciseInput(tab, sessions, idle) {
           msg.client_ref = crypto.randomUUID();
           pending.set(msg.client_ref, {
             device: c.device,
+            reply: msg.type === "key_event" ? "key_result" : "click_result",
             start: performance.now(),
           });
         } else moves++;
         c.channel.send(JSON.stringify(msg));
+        if (msg.type === "key_event") c.keyDown = msg.kind === "down";
       }
+      const arrow = (c, kind) => send(c, { type: "key_event", kind, vk: 37 });
       window.tankInput = async (event) => {
         if (event === "ready" && !idle && !timer && !failed) {
           timer = setInterval(() => {
@@ -150,12 +162,7 @@ export async function exerciseInput(tab, sessions, idle) {
                 if (phase < 20) send(c, { type: "pointer_move", x, y });
                 if (phase === 20)
                   send(c, { type: "mouse_click", button: "left", x, y });
-                if (phase === 25 || phase === 26)
-                  send(c, {
-                    type: "key_event",
-                    kind: phase === 25 ? "down" : "up",
-                    vk: 37,
-                  });
+                if (phase === 25 || phase === 26) arrow(c, phase === 25 ? "down" : "up");
               }
               tick++;
             } catch {
@@ -165,6 +172,10 @@ export async function exerciseInput(tab, sessions, idle) {
         }
         if (event === "finish") {
           clearInterval(timer);
+          // A normal time limit may land between down and up. Never replay after a failure.
+          for (const c of clients) {
+            if (!failed && !stopped && c.keyDown) arrow(c, "up");
+          }
           const until = performance.now() + 6500;
           while (pending.size && !failed && performance.now() < until)
             await new Promise((r) => setTimeout(r, 25));
@@ -176,9 +187,14 @@ export async function exerciseInput(tab, sessions, idle) {
           const pct = (q) => Math.round(sorted[Math.ceil(sorted.length * q) - 1]);
           return { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99) };
         };
+        const samples = clicks.concat(keys);
         return {
           confirmed: confirmed.size,
           acks: samples.length,
+          clicks: clicks.length,
+          keys: keys.length,
+          clickMs: percentiles(clicks),
+          keyMs: percentiles(keys),
           failed,
           moves,
           pending: pending.size,
@@ -188,7 +204,10 @@ export async function exerciseInput(tab, sessions, idle) {
           outsideMs: percentiles(outside),
         };
       };
-      return { readyMs, opened: opened.size, hello: hello.size };
+      return {
+        readyMs, opened: opened.size, hello: hello.size,
+        admission: groups.map((group) => group.timing),
+      };
     },
     { script, sessions, idle },
   );
