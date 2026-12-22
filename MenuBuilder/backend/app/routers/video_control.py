@@ -123,7 +123,7 @@ async def _open_local_session(
         active_at=opened_at,
         last_cursor=initial_metering_cursor(opened_at),
         media_channel=media_channel or "exclusive",
-        provider_lease_id=lease_id,
+        provider_lease_id=lease_id or provider_id,
     )
 
 
@@ -617,8 +617,8 @@ async def get_device_control_status(
 
 
 def require_console_role(user: dict[str, Any]) -> None:
-    if user.get("role_id") not in (1, 5):
-        raise HTTPException(403, "Console requires role 1 or 5")
+    if user.get("role_id") not in (1, 3, 5):
+        raise HTTPException(403, "Console requires role 1, 3 or 5")
 
 
 @router.get("/console-admission", include_in_schema=False)
@@ -708,7 +708,7 @@ async def acquire_device_control_lease(
     user: dict[str, Any] = Depends(require_tenant_context),
     db: AsyncSession = Depends(get_db),
 ) -> ControlLeaseResponse:
-    """Acquire exclusive lease for terminal according to role matrix."""
+    """Acquire scoped lease for terminal according to role matrix."""
     scope = body.scope if body and body.scope else "input"
     ttl_sec = body.ttl_sec if body else None
     canonical_session_id = str(user.get("session_id") or "")
@@ -760,14 +760,14 @@ async def acquire_device_control_lease(
     org_id = terminal.org_id if user.get("is_superuser") else resolve_org_id(user)
 
     session_type_for_scope = "console" if scope == "console" else "video"
+    if scope == "console" and role_id != 1 and terminal.org_id != resolve_org_id(user):
+        raise HTTPException(403, "console_tenant_mismatch")
     await _check_session_policy(user, org_id, terminal, db, session_type_for_scope)
 
     repo = L4DeskRepository(db)
     channel = body.channel if body and scope == "stream" else None
-    active_sess = (
-        await repo.get_active_session_by_terminal_id(terminal.id, channel=channel)
-        if channel
-        else await repo.get_active_session_by_terminal_id(terminal.id)
+    active_sess = await repo.get_active_session_by_terminal_id(
+        terminal.id, channel=channel or session_type_for_scope
     )
     active_sess = await _reconcile_stale_video_session(
         db,
@@ -777,20 +777,6 @@ async def acquire_device_control_lease(
         user=user,
         active_session=active_sess,
     )
-    if (
-        isinstance(active_sess, L4DeskRemoteSession)
-        and active_sess.session_type != session_type_for_scope
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "session_busy",
-                "message": (
-                    f"Терминал {terminal.sn} занят активной сессией "
-                    f"({active_sess.session_type}). Автоматическое переключение запрещено."
-                ),
-            },
-        )
 
     if scope == "input":
         try:
@@ -829,17 +815,41 @@ async def acquire_device_control_lease(
     )
     lease_id = str(res["lease_id"])
     if scope == "console":
-        await repo.ensure_l4desk_terminal(
-            terminal_id=terminal.id,
-            tenant_id=terminal.org_id,
-            sn=terminal.sn,
-            correlation_id=f"lease-console-{lease_id}",
-        )
-        if not active_sess:
-            await _open_local_session(
-                repo, terminal, user, lease_id, f"op-console-{lease_id}"
+        try:
+            await repo.ensure_l4desk_terminal(
+                terminal_id=terminal.id,
+                tenant_id=terminal.org_id,
+                sn=terminal.sn,
+                correlation_id=f"lease-console-{lease_id}",
             )
-            await db.commit()
+            if active_sess and active_sess.provider_session_id != lease_id:
+                # A new fenced console lease proves the old one no longer owns the slot.
+                await _close_local_session(
+                    db,
+                    terminal.id,
+                    "console",
+                    "provider_end_unconfirmed",
+                    confirmed_end=False,
+                    expected_provider_session_id=active_sess.provider_session_id,
+                )
+                active_sess = None
+            if not active_sess:
+                await _open_local_session(
+                    repo, terminal, user, lease_id, f"op-console-{lease_id}"
+                )
+                await db.commit()
+        except Exception:
+            # Never keep an unmetered console grant after a failed reservation.
+            try:
+                await iot_client.remote_input_release(
+                    lease_id=lease_id, org_id=org_id, user=user
+                )
+            except Exception:
+                logger.warning(
+                    "Console release failed after reservation error", exc_info=True
+                )
+            await db.rollback()
+            raise
 
     return ControlLeaseResponse(
         lease_id=lease_id,
@@ -873,12 +883,9 @@ async def change_device_control_scope(
     terminal = await _verify_device_access(device_id, user, db, require_active=True)
     org_id = terminal.org_id if user.get("is_superuser") else resolve_org_id(user)
 
-    role_id = int(user.get("role_id", 3))
-    if body.scope == "console" and role_id not in (1, 3, 5):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Доступ к консоли разрешён ролям 1, 3 и 5",
-        )
+    if body.scope == "console":
+        require_console_role(user)
+        raise HTTPException(409, "separate_console_lease_required")
 
     status_data = await iot_client.remote_input_status(
         terminal.sn, org_id=org_id, user=user
@@ -1067,21 +1074,6 @@ async def start_device_stream(
         user=user,
         active_session=active_sess,
     )
-    if (
-        isinstance(active_sess, L4DeskRemoteSession)
-        and active_sess.session_type == "console"
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "session_busy",
-                "message": (
-                    f"Терминал {terminal.sn} занят активной сессией консоли. "
-                    f"Автоматическое переключение на видео запрещено."
-                ),
-            },
-        )
-
     lease_id = body.lease_id
     if not lease_id:
         status_data = await load_video_status(
@@ -1374,7 +1366,7 @@ async def stop_device_stream(
 
     lease_id = body.lease_id if body else None
     active_before = await L4DeskRepository(db).get_active_session_by_terminal_id(
-        terminal.id, lease_id=lease_id
+        terminal.id, lease_id=lease_id, channel="video"
     )
     camera_context = camera_session_state_options(active_before)
     status_data: dict[str, Any] = {}
@@ -1518,7 +1510,7 @@ async def get_device_stream_state(
     org_id = terminal.org_id if user.get("is_superuser") else resolve_org_id(user)
     active_session = (
         await L4DeskRepository(db).get_active_session_by_terminal_id(
-            terminal.id, channel=channel
+            terminal.id, channel=channel or "video"
         )
         if contract_version == 3
         else None
@@ -1587,6 +1579,11 @@ async def keepalive_device_control_lease(
         active_session = await L4DeskRepository(db).get_active_session_by_terminal_id(
             terminal.id, lease_id=body.lease_id
         )
+        if (
+            isinstance(active_session, L4DeskRemoteSession)
+            and active_session.session_type == "console"
+        ):
+            require_console_role(user)
         camera_context = camera_session_state_options(active_session)
         needs_checkpoint = checkpoint_due(active_session, datetime.now(UTC))
         include_video = (

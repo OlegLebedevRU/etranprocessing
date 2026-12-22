@@ -1,213 +1,114 @@
-import { useState, useEffect, useCallback, useRef } from "react";
-import {
-  Card,
-  Select,
-  Space,
-  Tag,
-  Typography,
-  Button,
-  Spin,
-  Alert,
-  Empty,
-} from "antd";
-import {
-  CodeOutlined,
-  ReloadOutlined,
-  CheckCircleOutlined,
-  DisconnectOutlined,
-  DesktopOutlined,
-} from "@ant-design/icons";
-import { useNavigate, useSearchParams } from "react-router";
-import type { DeviceListItem } from "../../api/devices";
+import { useEffect, useRef, useState } from "react";
+import { CodeOutlined, DesktopOutlined, MenuFoldOutlined, MenuUnfoldOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { useSearchParams } from "react-router";
 import { useSession } from "../../session/SessionContext";
-import DeviceConsoleTab from "../devices/DeviceConsoleTab";
-import { linkedDevice } from "../../utils/deviceSelection";
 import { loadDeviceDirectory } from "../../api/deviceDirectory";
+import { linkedDevice } from "../../utils/deviceSelection";
+import DeviceConsoleTab, { systemOf } from "../devices/DeviceConsoleTab";
 
-const { Text, Title, Paragraph } = Typography;
-
+type Directory = Awaited<ReturnType<typeof loadDeviceDirectory>>;
 export default function ConsolePage() {
   const { user } = useSession();
-  return <TenantConsolePage key={user?.org_id ?? "none"} />;
+  if (!user || ![1, 3, 5].includes(user.role_id ?? 0)) return <p>Нет доступа к консоли</p>;
+  return <TenantConsolePage key={`${user.org_id}:${user.sub}:${user.session_id}`} orgId={Number(user.org_id)} />;
 }
 
-function TenantConsolePage() {
-  const { user } = useSession();
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const orgId = typeof user?.org_id === "number" ? user.org_id : 1;
-
+function TenantConsolePage({ orgId }: { orgId: number }) {
+  const [params, setParams] = useSearchParams();
+  const [directory, setDirectory] = useState<Directory>();
+  const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [devices, setDevices] = useState<DeviceListItem[]>([]);
-  const target = linkedDevice(devices, searchParams);
-  const selectedDevice = target === undefined ? devices[0] ?? null : target;
-  const request = useRef<AbortController | null>(null);
-
-  const fetchDevices = useCallback(async () => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    setLoading(true);
-    try {
-      const result = await loadDeviceDirectory(orgId, "console", controller.signal);
-      if (!controller.signal.aborted) setDevices(result.devices);
-    } catch {
-      if (!controller.signal.aborted) setDevices([]);
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [orgId]);
+  const [refresh, reload] = useState(0);
+  const [query, search] = useState("");
+  const [online, setOnline] = useState(false);
+  const [shown, show] = useState(true);
+  const [active, setActive] = useState(false);
+  const [pending, choose] = useState<number>();
+  const field = useRef<HTMLInputElement>(null);
+  const devices = directory?.devices ?? [];
+  const selected = linkedDevice(devices, params);
+  const details = (id: number) => directory?.settings.get(id);
+  const q = query.toLowerCase().trim();
+  const visible = devices.filter(d => (!online || d.status === "online") &&
+    [d.device_id, d.sn, details(d.device_id)?.note, details(d.device_id)?.address, systemOf(d)]
+      .some(x => String(x ?? "").toLowerCase().includes(q)));
 
   useEffect(() => {
-    void fetchDevices();
-    return () => request.current?.abort();
-  }, [fetchDevices]);
+    const controller = new AbortController();
+    setLoading(true);
+    setError(false);
+    void loadDeviceDirectory(orgId, "console", controller.signal)
+      .then(dir => { if (!controller.signal.aborted) setDirectory(dir); })
+      .catch(() => { if (!controller.signal.aborted) setError(true); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [orgId, refresh]);
 
-  const handleDeviceChange = (deviceId: number) => {
-    const found = devices.find((d) => d.device_id === deviceId);
-    if (found) {
-      setSearchParams({ device_id: String(found.device_id) });
-    }
-  };
+  useEffect(() => {
+    const find = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        show(true);
+        requestAnimationFrame(() => field.current?.select());
+      }
+    };
+    window.addEventListener("keydown", find);
+    return () => window.removeEventListener("keydown", find);
+  }, []);
 
-  const isOnline = selectedDevice?.status === "online";
+  function select(id: number, confirmed = false) {
+    if (active && selected?.device_id !== id && !confirmed) { choose(id); return; }
+    choose(undefined);
+    setParams({ device_id: String(id) });
+    if (window.matchMedia("(max-width: 760px)").matches) show(false);
+  }
 
-  return (
-    <div style={{ maxWidth: 1400, margin: "0 auto" }}>
-      {/* Header bar */}
-      <Card
-        size="small"
-        style={{ marginBottom: 16, borderRadius: 8 }}
-        styles={{ body: { padding: "12px 16px" } }}
-      >
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 12,
-          }}
-        >
-          <Space align="center" size="middle">
-            <Space align="center">
-              <CodeOutlined style={{ fontSize: 20, color: "#1677ff" }} />
-              <Title level={4} style={{ margin: 0, fontSize: 16 }}>
-                Консоль управления
-              </Title>
-            </Space>
-
-            {devices.length > 0 && (
-              <Select
-                style={{ minWidth: 260 }}
-                placeholder="Выберите терминал"
-                value={selectedDevice?.device_id}
-                onChange={handleDeviceChange}
-                options={devices.map((d) => ({
-                  value: d.device_id,
-                  label: (
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                      <span style={{ fontWeight: 500, whiteSpace: "nowrap" }}>{d.device_id}</span>
-                      <Tag
-                        color={d.status === "online" ? "success" : "default"}
-                        style={{ fontSize: 11, marginLeft: 8 }}
-                      >
-                        {d.status === "online" ? "Online" : "Offline"}
-                      </Tag>
-                    </div>
-                  ),
-                }))}
-              />
-            )}
-
-            {selectedDevice && (
-              <Space size="small">
-                {isOnline ? (
-                  <Tag icon={<CheckCircleOutlined />} color="success">
-                    На связи
-                  </Tag>
-                ) : (
-                  <Tag icon={<DisconnectOutlined />} color="default">
-                    Не в сети
-                  </Tag>
-                )}
-                {selectedDevice.sys && (
-                  <Tag color="blue">{selectedDevice.sys.toUpperCase()}</Tag>
-                )}
-              </Space>
-            )}
-          </Space>
-
-          <Space>
-            <Button
-              icon={<ReloadOutlined spin={loading} />}
-              onClick={fetchDevices}
-              size="middle"
-            >
-              Обновить
-            </Button>
-          </Space>
-        </div>
-      </Card>
-
-      {/* Loading state */}
-      {loading && devices.length === 0 && (
-        <Card style={{ textAlign: "center", padding: "48px 0" }}>
-          <Spin size="large" />
-          <div style={{ marginTop: 16, color: "#8c8c8c" }}>Загрузка списка терминалов...</div>
-        </Card>
-      )}
-
-      {/* Empty state: No devices */}
-      {!loading && devices.length === 0 && (
-        <Card style={{ textAlign: "center", padding: "48px 24px" }}>
-          <Empty
-            description={
-              <div>
-                <Title level={5}>Нет подключённых терминалов</Title>
-                <Paragraph type="secondary" style={{ maxWidth: 460, margin: "0 auto 16px" }}>
-                  Для использования консоли управления сначала создайте терминал
-                  в разделе «Терминалы».
-                </Paragraph>
-              </div>
-            }
-          >
-            <Button
-              type="primary"
-              size="large"
-              icon={<DesktopOutlined />}
-              onClick={() => navigate("/terminals")}
-            >
-              Перейти в «Терминалы»
-            </Button>
-          </Empty>
-        </Card>
-      )}
-
-      {/* Main Console Tab reuse */}
-      {selectedDevice && (
-        <div>
-          {!isOnline && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 16 }}
-              message="Терминал не в сети"
-              description="Команды консоли могут не выполняться, пока компьютер не подключится к сети и служба Агента не перейдёт в активный режим."
-            />
-          )}
-
-          <DeviceConsoleTab
-            deviceId={selectedDevice.device_id}
-            sn={selectedDevice.sn}
-            app={selectedDevice.app}
-            sys={selectedDevice.sys}
-            tags={selectedDevice.tags}
-            orgId={orgId}
-            isActiveTab={true}
-          />
-        </div>
-      )}
+  return <div className="console-page">
+    <div className="cp-bar">
+      <button onClick={() => show(!shown)} aria-expanded={shown} title="Список терминалов">
+        {shown ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />} Терминалы
+      </button>
+      <strong>Консоль</strong>
+      {selected && <span>{selected.device_id}　{details(selected.device_id)?.note}</span>}
+      {selected && selected.tags.some(t => (t.tag === "sys" && t.value === "windows") || (t.tag === "desktop" && t.value === "l4desk")) &&
+        <a target="_blank" rel="noopener noreferrer" href={`/video?device_id=${selected.device_id}`}><DesktopOutlined /> Открыть экран ↗</a>}
     </div>
-  );
+    {error && <div role="alert">Список недоступен. <button onClick={() => reload(refresh + 1)}>Повторить</button></div>}
+    <div className="cp-body">
+      {shown && <aside>
+        <label><SearchOutlined /><input type="search" ref={field} placeholder="Поиск · Ctrl K" aria-label="Поиск терминала"
+          value={query} onChange={e => search(e.target.value)}
+          onKeyDown={e => { if (e.key === "Enter" && visible.length === 1) select(visible[0].device_id); }} /></label>
+        <div className="cp-bar">
+          <button aria-pressed={!online} onClick={() => setOnline(false)}>Все</button>
+          <button aria-pressed={online} onClick={() => setOnline(true)}>В сети</button>
+          <button disabled={loading} title="Обновить список" onClick={() => reload(refresh + 1)}><ReloadOutlined spin={loading} /></button>
+        </div>
+        <div className="cp-list">
+          {visible.map(d => <button key={d.device_id} aria-current={d.device_id === selected?.device_id}
+            onClick={() => select(d.device_id)} title={details(d.device_id)?.address || d.sn}>
+            <i data-online={d.status === "online"} />
+            <strong>{d.device_id}</strong><small>{systemOf(d) || "—"}</small>
+            <span>{details(d.device_id)?.note || details(d.device_id)?.address || d.sn}</span>
+          </button>)}
+          {!visible.length && <p>{loading ? "Загрузка…" : "Нет совпадений"}</p>}
+        </div>
+      </aside>}
+      <section>
+        {pending !== undefined && <div role="alert" className="cp-switch">
+          Остановить консоль и перейти к ПК {pending}?
+          <button onClick={() => choose(undefined)}>Остаться</button>
+          <button onClick={() => select(pending, true)}>Перейти</button>
+        </div>}
+        {selected ? <DeviceConsoleTab deviceId={selected.device_id} sn={selected.sn} orgId={orgId}
+          sys={selected.sys} tags={selected.tags} onActive={setActive} blocked={!!selected.is_blocked}
+          online={selected.status === "online"} /> :
+          <div className="cp-intro"><CodeOutlined /><h2>{selected === null && !loading ? "Терминал недоступен" : "Выберите терминал"}</h2>
+            <p>Найдите ПК по номеру, названию или адресу. Подключение запускается вручную.</p>
+            <button onClick={() => { show(true); requestAnimationFrame(() => field.current?.focus()); }}>Поиск терминала</button>
+            <a href="/terminals">Открыть парк</a>
+          </div>}
+      </section>
+    </div>
+  </div>;
 }

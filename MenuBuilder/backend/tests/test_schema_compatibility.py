@@ -26,7 +26,7 @@ from app.schema_compatibility import (
 )
 
 SCHEMA_JSON_PATH = (
-    Path(__file__).resolve().parents[3] / "shared/docs/l4desk/schema-v038.json"
+    Path(__file__).resolve().parents[3] / "shared/docs/l4desk/schema-v039.json"
 )
 
 
@@ -132,7 +132,7 @@ def test_startup_error_on_wrong_revision(revision):
         sync_engine.connect() as conn,
         pytest.raises(
             SchemaCompatibilityError,
-            match=r"Database schema revision mismatch: expected one of \['038'\]",
+            match=r"Database schema revision mismatch: expected one of \['039'\]",
         ),
     ):
         check_schema_compatibility_sync(conn)
@@ -143,7 +143,7 @@ def test_startup_error_on_missing_required_tables():
     sync_engine = create_engine("sqlite:///:memory:")
     with sync_engine.begin() as conn:
         conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32));"))
-        conn.execute(text("INSERT INTO alembic_version VALUES ('038');"))
+        conn.execute(text("INSERT INTO alembic_version VALUES ('039');"))
         # Only create 1 table instead of 23
         conn.execute(
             text("CREATE TABLE l4desk_registrations (id INTEGER PRIMARY KEY);")
@@ -167,7 +167,7 @@ def test_startup_success_when_revision_and_tables_match(missing_target):
         conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32));"))
         conn.execute(
             text("INSERT INTO alembic_version VALUES (:revision)"),
-            {"revision": "038"},
+            {"revision": "039"},
         )
         for t in [
             *L4DESK_TABLES,
@@ -223,7 +223,7 @@ async def test_verify_schema_compatibility_async():
     sync_engine = create_engine("sqlite:///:memory:")
     with sync_engine.begin() as conn:
         conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32));"))
-        conn.execute(text("INSERT INTO alembic_version VALUES ('038');"))
+        conn.execute(text("INSERT INTO alembic_version VALUES ('039');"))
         for t in [
             *L4DESK_TABLES,
             "fm_agents",
@@ -312,7 +312,7 @@ def test_compatibility_against_migrated_db():
     with sync_engine.begin() as conn:
         # Setup alembic_version
         conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32));"))
-        conn.execute(text("INSERT INTO alembic_version VALUES ('038');"))
+        conn.execute(text("INSERT INTO alembic_version VALUES ('039');"))
 
         # Setup supporting legacy tables
         conn.execute(text("CREATE TABLE orgs (org_id INTEGER PRIMARY KEY, name TEXT);"))

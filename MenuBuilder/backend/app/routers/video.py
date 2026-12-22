@@ -242,7 +242,7 @@ async def create_video_session(
 
     # Verify that caller holds active lease on app1
     active_session = await L4DeskRepository(db).get_active_session_by_terminal_id(
-        terminal.id
+        terminal.id, channel="video"
     )
     status_data = await load_video_status(
         iot_client,
@@ -282,7 +282,7 @@ async def create_video_session(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Для роли наблюдателя требуется аренда с уровнем view",
             )
-    elif lease_scope not in ("view", "stream", "input", "console"):
+    elif lease_scope not in ("view", "stream", "input"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Недостаточный уровень аренды для подключения к видеопотоку",

@@ -385,12 +385,21 @@ class L4DeskRepository:
         elif lease_id:
             stmt = stmt.where(
                 (model.provider_lease_id == lease_id)
-                | (model.media_channel == "exclusive")
+                | (
+                    (model.session_type == "console")
+                    & (model.provider_session_id == lease_id)
+                )
             )
-        elif channel in ("camera", "desktop"):
-            stmt = stmt.where(model.media_channel.in_(("exclusive", channel)))
+            if channel == "video":
+                stmt = stmt.where(model.session_type == "video")
+        elif channel == "console":
+            stmt = stmt.where(model.session_type == "console")
         else:
-            if lock:
+            if channel or lock:
+                stmt = stmt.where(model.session_type == "video")
+            if channel in ("camera", "desktop"):
+                stmt = stmt.where(model.media_channel.in_(("exclusive", channel)))
+            elif lock:
                 stmt = stmt.where(model.media_channel == "exclusive")
             stmt = stmt.order_by(model.id).limit(1)
         if lock:

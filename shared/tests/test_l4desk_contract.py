@@ -197,7 +197,7 @@ def test_published_schema_matches_models():
     importlib.import_module("etranprocessing_db.camera_credentials")
     importlib.import_module("etranprocessing_db.models.device_events")
     importlib.import_module("etranprocessing_db.models.mqtt_quarantine")
-    path = HERE.parent / "docs" / "l4desk" / "schema-v038.json"
+    path = HERE.parent / "docs" / "l4desk" / "schema-v039.json"
     assert describe_metadata(Base.metadata) == json.loads(
         path.read_text(encoding="utf-8")
     )
@@ -219,7 +219,7 @@ def test_financial_facts_do_not_depend_on_hot_events(name):
     assert all(not fk.target_fullname.startswith("iot_") for fk in table.foreign_keys)
 
 
-def test_media_channels_exclude_same_source_and_console():
+def test_media_channels_allow_exactly_one_independent_console():
     from sqlalchemy import create_engine
     from sqlalchemy.exc import IntegrityError
 
@@ -247,11 +247,13 @@ def test_media_channels_exclude_same_source_and_console():
         for idx, channel in enumerate(("desktop", "camera", "exclusive"), 3):
             with pytest.raises(IntegrityError):
                 reserve(idx, channel)
+        reserve(6, "exclusive", "console")
         with pytest.raises(IntegrityError):
-            reserve(6, "exclusive", "console")
+            reserve(10, "exclusive", "console")
         conn.execute(table.delete().where(table.c.id == 1))
         reserve(7, "camera")
         conn.execute(table.delete())
         reserve(8, "exclusive", "console")
+        reserve(9, "exclusive")
         with pytest.raises(IntegrityError):
-            reserve(9, "desktop")
+            reserve(10, "desktop")

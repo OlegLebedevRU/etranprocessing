@@ -1,5 +1,9 @@
 # Changelog — ProcessingBackend
 
+## 2026-12-22 — Консоль и экран
+
+Миграция 039 разделяет уникальность открытых сессий на терминале по типу. Существующие записи и правила учёта времени сохраняются.
+
 ## Unreleased — terminal identity change and device events
 
 ### Added
