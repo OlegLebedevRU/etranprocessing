@@ -67,6 +67,12 @@ static void test_blocked_events(IngressClient *c) {
 
 static void test_pacing(void) {
     IngressClient budget = {0};
+    /* A delayed reader may first drain after three full windows. */
+    for (uint64_t t = 1000; t <= 3000; t += 1000) {
+        for (int i = 0; i < 30; ++i) assert(admit_rtp(&budget, 1192, t));
+        assert(!admit_rtp(&budget, 1192, t + 999));
+    }
+    memset(&budget, 0, sizeof(budget));
     assert(admit_rtp(&budget, RTP_WINDOW_BYTES, 1000));
     assert(!admit_rtp(&budget, 1, 1999));
     assert(admit_rtp(&budget, MAX_RTP_PAYLOAD_SIZE, 2000));

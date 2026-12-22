@@ -357,6 +357,7 @@ async function receive() {
         );
         return {
           fps: (v.Frames - b.Frames) / seconds,
+          startupGaps: b.Gaps,
           gaps: v.Gaps - b.Gaps,
           packets: v.Packets - b.Packets,
           bytes: v.Bytes - b.Bytes,
@@ -369,7 +370,9 @@ async function receive() {
         minFps: remoteCount ? Math.min(...rates.map((x) => x.fps)) : null,
         meanFps: remoteCount ? sum("fps") / remoteCount : null,
         packets: sum("packets"),
+        startupGaps: sum("startupGaps"),
         gaps: sum("gaps"),
+        totalGaps: sum("startupGaps") + sum("gaps"),
         mbps: (sum("bytes") * 8) / 1e6 / seconds,
       });
       ok = true;
