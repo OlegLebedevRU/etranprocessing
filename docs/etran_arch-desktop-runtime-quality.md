@@ -71,11 +71,42 @@ GPU metadata is not a software admission requirement. Component hashing is cache
 against file identity, size and write/creation times. Pre-HEVC agents need not
 understand the optional quality extension.
 
+## Per-viewer media path profile (local pilot, 2026-12-22)
+
+The browser joins the existing once-per-second inbound video sample to the
+latest public source projection in memory. The scope is one active stream
+and viewer. No new subscriber, broker event, storage or lease is required.
+The profile keeps the coded size, effective target, replacements per second,
+transport feedback, decoded and displayed rates, viewport in device pixels,
+delay, loss, limiting stage and last accepted request. An accepted request
+can precede the actual encoder change. The coded raster and viewport never
+replace the original coordinate map for input.
+
+The portal coalesces quality projections over five seconds. Estimate replacement
+rates between distinct reports up to eight seconds apart within the same
+generation and raster. Cached observations contribute no new replacement evidence.
+Viewer history survives the gap. A report three seconds old cannot authorize
+a new command. Unknown counters, paused video and hidden tabs supply no evidence
+of decoder overload. A new source or receiver resets interval comparisons.
+
+Only a confirmed single viewer can initiate local relief. Three sustained
+intervals of decoder overload or significant presentation loss can trigger
+one reversible step. Source-only relief also requires six seconds of replacement
+pressure, slow visible delivery, clean network and decoding, at least 1920×1080
+initially and a viewport that fits the reduced frame. After 15 healthy samples,
+restore when more pixels are visible. A second viewer releases the local override
+subject to the network budget. The native software encoder separately limits
+capture work before conversion when replacements and worker time confirm overload.
+It preserves negotiated FPS, bitrate, raster, PTS and authority over stream lifetime.
+
 ## Policy and measurements
 
 Only the original publisher runs the browser policy, once per second with no
-overlapping requests. Transport queue pressure or over 200 ms of accumulated track
-delivery delay halves the current target. RTP loss alone does not prove congestion
+overlapping requests. Transport queue pressure or incomplete assembly halves
+the current target. With receiver intervals available, accumulated track delay
+above 200 ms must continue growing on the next sample. This or two consecutive
+intervals of at least 2% loss with freezes or 150 ms buffering reduce the target
+by 25% at most once in five seconds, retaining the raster. RTP loss alone does not prove congestion
 and does not issue rate commands or block recovery. Track delay compares
 [getSynchronizationSources()](https://www.w3.org/TR/webrtc/#dom-rtcrtpreceiver-getsynchronizationsources)
 delivery timestamps with
@@ -88,7 +119,8 @@ the channel clears. At the actuator floor, an unsuccessful further cut also
 rebases this reference; continuing growth still prevents recovery.
 After five clear seconds with fresh
 transport measurements and decoded frames, recovery adds 10% of the selected
-profile ceiling. The minimum actuator request is 100 kbit/s; the maximum is the
+profile ceiling. Native-size HEVC using at least 80% of its target at less than
+1% loss can recover by 20%. The minimum desktop request is 100 kbit/s. The maximum is the
 original profile ceiling (low 2000/default 4000). A parameter refusal disables this
 optional adaptation instead of stopping the stream. These policy coefficients
 still require constrained-link acceptance; they are not hardware capabilities.
@@ -99,7 +131,9 @@ profile. At a quarter bitrate budget per tier, it can halve both dimensions whil
 keeping comparable bits/pixel. A measured oversized IDR allows the first half-size
 step earlier: its serialization at the reduced target would exceed the same200ms
 queue budget. This is a nominal-rate estimate after measured pressure, not a
-measurement of available link capacity. The existing100kbit/s floor bounds tiers.
+measurement of available link capacity. The 100 kbit/s floor and minimum
+640×360 output bound these network steps. A larger raster is deferred while
+the existing raster covers the visible video area.
 
 Recovery restores the bitrate budget of the next larger raster first:
 `effective_ceiling / 4^(step-1)`, bounded by the original profile. It then probes

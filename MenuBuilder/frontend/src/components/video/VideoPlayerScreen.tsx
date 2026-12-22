@@ -293,7 +293,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
         transition: "border 0.2s ease, box-shadow 0.2s ease",
       }}
     >
-      {/* Browser-side display only: native size never changes the encoded WebRTC stream. */}
+      {/* Native display requests full detail. Only the publisher can change the encoded raster. */}
       <div
         style={{
           position: "absolute",
@@ -306,6 +306,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
       >
         <video
           ref={videoRef}
+          data-native-size={isNativeSize || undefined}
           autoPlay
           playsInline
           muted

@@ -1,4 +1,5 @@
 import type { JanusStreamingClient, VideoReceiveStats } from "../api/janusClient";
+import type { MediaPathProfile } from "./mediaPath";
 
 export type Sample = VideoReceiveStats & { displayed?: number };
 const delta = (a?: number, b?: number) =>
@@ -29,19 +30,34 @@ export function interval(a: Sample | null, b: Sample | null) {
   const struggling = (dropped ?? 0) >= 2 || (freezes ?? 0) > 0 || fps < input * 0.8;
   const overloaded = input >= 5 && loss !== undefined && loss < 0.01 && struggling
     && decodeMs !== undefined && decodeMs * input >= 500;
+  // Decoding may keep up while the compositor discards frames. Allow a frame
+  // either side of the sampling boundary and never count a paused element.
+  const renderLimited = fps >= 5 && shown !== undefined && decoded - shown >= 2
+    && shown < decoded * 0.7 && loss !== undefined && loss < 0.01;
+  const congested = loss !== undefined && loss >= 0.02
+    && ((bufferMs ?? 0) >= 150 || (freezes ?? 0) > 0);
   const reason = packets === 0 ? "Нет данных RTP" : loss !== undefined && loss >= 0.01 ? "Потери сети"
     : frames === 0 ? "Ожидание полного кадра" : overloaded ? "Перегрузка декодера"
-    : !decoded ? "Ожидание декодирования" : shown === 0 ? "Нет показа" : undefined;
-  return { fps, frames, dropped, freezes, decodeMs, bufferMs, processingMs, loss, overloaded, reason,
+    : !decoded ? "Ожидание декодирования" : renderLimited ? "Перегрузка показа" : shown === 0 ? "Нет показа" : undefined;
+  return { fps, frames, dropped, freezes, decodeMs, bufferMs, processingMs, loss, overloaded, renderLimited, congested, reason,
     display: shown === undefined ? undefined : shown / seconds,
     mbps: bytes === undefined ? undefined : bytes * 8 / seconds / 1e6 };
 }
 
 export type ReceiveWindow = ReturnType<typeof interval>;
-export type Observation = { stats: Sample | null; window: ReceiveWindow; visible: boolean };
+export type Observation = { stats: Sample | null; window: ReceiveWindow; visible: boolean;
+  viewport?: { width: number; height: number; native?: boolean } };
 type Listener = (value: Observation) => void;
 
 export class VideoReceiveMonitor {
+  private profiles = new Set<(profile: MediaPathProfile) => void>();
+  onProfile(listener: (profile: MediaPathProfile) => void) {
+    this.profiles.add(listener);
+    return () => { this.profiles.delete(listener); };
+  }
+  publish(profile: MediaPathProfile) {
+    for (const listener of this.profiles) listener(profile);
+  }
   private listeners = new Set<Listener>();
   subscribe(listener: Listener) {
     this.listeners.add(listener);
@@ -55,10 +71,19 @@ export class VideoReceiveMonitor {
     const tick = async () => {
       const raw = await client.getVideoReceiveStats().catch(() => null);
       if (stopped) return;
-      const playback = video?.getVideoPlaybackQuality?.();
-      const stats = raw && { ...raw, displayed: playback && playback.totalVideoFrames - playback.droppedVideoFrames };
-      const value = { stats, window: interval(previous, stats), visible: document.visibilityState === "visible" };
-      previous = stats;
+      const pip = !!video && document.pictureInPictureElement === video;
+      const box = video && !pip && !video.paused && document.visibilityState === "visible"
+        ? video.getBoundingClientRect() : undefined;
+      const visible = (pip || document.visibilityState === "visible") && !video?.paused
+        && (!box || (box.width > 0 && box.height > 0));
+      const viewport = visible && box ? {
+        width: Math.round(box.width * devicePixelRatio), height: Math.round(box.height * devicePixelRatio),
+        native: video?.dataset.nativeSize === "true",
+      } : undefined;
+      const playback = visible && video?.getVideoPlaybackQuality?.();
+      const stats = raw && { ...raw, displayed: playback ? playback.totalVideoFrames - playback.droppedVideoFrames : undefined };
+      const value = { stats, window: visible ? interval(previous, stats) : undefined, visible, viewport };
+      previous = visible ? stats : null;
       timer = setTimeout(tick, 1000);
       for (const listener of this.listeners) listener(value);
     };

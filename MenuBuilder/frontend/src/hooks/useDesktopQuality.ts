@@ -5,6 +5,7 @@ import type { RuntimeQuality } from "../api/video";
 import type { Observation, VideoReceiveMonitor } from "../utils/videoReceive";
 import { DecoderQuality } from "../utils/decoderQuality";
 import { DesktopQualityPolicy } from "../utils/desktopQuality";
+import { MediaPath } from "../utils/mediaPath";
 
 export interface DesktopQualitySession {
   device: number;
@@ -30,6 +31,7 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
     if (device === undefined || !stream) return;
     const abort = new AbortController();
     const policy = new DesktopQualityPolicy();
+    const path = new MediaPath();
     const decoder = new DecoderQuality();
     let busy = false;
     let writer = !!publisher && !!lease && !!writerKey;
@@ -76,25 +78,35 @@ export function useDesktopQuality(session: DesktopQualitySession | null,
         if (abort.signal.aborted || !current) return;
         const now = performance.now();
         const value = { ...current, report_age_ms: (current.report_age_ms ?? Infinity) + now - readAt };
-        if (writer && value.report_age_ms < 3000 && value.status !== "unconfirmed") {
+        const profile = path.measure(value, sample, now);
+        monitor.publish(profile);
+        value.transport_available = profile.transport.available;
+        if (writer && value.status !== "unconfirmed") {
           // A camera starts read-only. The original initiator explicitly grants
           // source adaptation using the same quality command and native target;
           // no new handshake or mutation is implied by START-only admission.
-          if (value.quality_revision && value.available && value.generation === 0
+          if (value.quality_revision && profile.source.fresh && value.generation === 0
             && value.applied_kbps && value.status !== "pending" && value.status !== "unsupported") {
             readAfterCommand = true;
             await setRuntimeQuality(device, lease!, stream, value.requested_kbps ?? 0,
               writerKey!, abort.signal, undefined, value.quality_revision);
             return;
           }
-          const network = policy.observeTarget(value, sample.stats, now, decoder.reduced);
-          const target = network ?? await decoder.decide(value, sample, now, singleViewer);
-          if (!target || abort.signal.aborted || cached !== current
+          const network = policy.observeTarget(value, sample.visible ? sample.stats : null, now,
+            decoder.reduced || profile.limit === "source" || (profile.scale ?? Infinity) <= 1, sample.visible ? sample.window : undefined);
+          const target = network ?? (policy.pressure ? undefined
+            : await decoder.decide(value, sample, now, singleViewer, profile));
+          if (!target || !profile.source.fresh || abort.signal.aborted || cached !== current
             || value.report_age_ms + performance.now() - now >= 3000) return;
           readAfterCommand = true;
           await setRuntimeQuality(device, lease!, stream, target.kbps, writerKey!, abort.signal,
             target.rasterStep, value.quality_revision, target.scale);
-          if (!network) decoder.accepted(value, now);
+          if (!abort.signal.aborted) {
+            const reason = network ? policy.pressure ?? "recover"
+              : decoder.reduced ? "recover" : profile.limit === "source" || profile.limit === "display" ? profile.limit : "decoder";
+            path.lastRequest = { reason, kbps: target.kbps, step: target.rasterStep, at: now };
+            if (!network) decoder.accepted(value, now);
+          }
         }
       } catch (error) {
         const status = (error as { response?: { status?: number } })?.response?.status;
