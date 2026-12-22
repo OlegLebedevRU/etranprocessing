@@ -1,45 +1,80 @@
-import { useMemo, useState } from "react";
-import { Button, Empty, Input, Segmented, Spin, Tooltip } from "antd";
-import { CheckOutlined, ReloadOutlined, SearchOutlined, VideoCameraOutlined } from "@ant-design/icons";
+import { useEffect, useRef, useState } from "react";
+import { AppstoreOutlined, BarsOutlined, PlayCircleOutlined, ReloadOutlined, SearchOutlined, VideoCameraOutlined } from "@ant-design/icons";
 import type { TerminalListProps } from "./TerminalList";
-import "./camera-workspace.css";
 import { ProxyHelp } from "./ProxyHelp";
+import "./VideoWall.css";
+import "./camera-workspace.css";
 
-/** A camera's terminal presence is explicit; it does not claim fresh video. */
-export function CameraPicker({ devices, terminalAddresses, terminalNames = {}, selectedDevice, onSelectDevice, loading, onRefresh }: TerminalListProps) {
-  const [search, setSearch] = useState("");
+type Props = TerminalListProps & {
+  query: string; onQuery: (value: string) => void; onWall?: () => void;
+};
+
+export function CameraPicker({ devices, terminalAddresses, terminalNames = {}, selectedDevice, onSelectDevice,
+  loading, onRefresh, query, onQuery, onWall }: Props) {
   const [filter, setFilter] = useState("all");
-  const [view, setView] = useState("grid");
+  const [grid, setGrid] = useState(() => !window.matchMedia("(max-width: 550px)").matches);
+  const input = useRef<HTMLInputElement>(null);
   const online = devices.filter(d => d.status === "online").length;
-  const filtered = useMemo(() => devices.filter(d => {
-    const state = d.status === "online" ? "online" : "offline";
-    return (filter === "all" || filter === state) &&
-      [d.device_id, d.sn, terminalNames[d.device_id], terminalAddresses[d.device_id]].join(" ").toLowerCase().includes(search.trim().toLowerCase());
-  }), [devices, filter, search, terminalNames, terminalAddresses]);
-  return <div className="camera-picker">
-    <div className="camera-picker-search">
-      <Input autoFocus allowClear prefix={<SearchOutlined />} placeholder="Имя, номер или адрес" aria-label="Поиск камеры" value={search} onChange={e => setSearch(e.target.value)} />
-      <Tooltip title="Обновить список"><Button aria-label="Обновить список камер" icon={<ReloadOutlined />} loading={loading} onClick={onRefresh} /></Tooltip>
-      <ProxyHelp />
+  const filtered = devices.filter(d => filter === "all" || (d.status === "online") === (filter === "online"));
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyK" && input.current?.getClientRects().length) {
+        e.preventDefault();
+        input.current.select();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+  return <div className="video-wall camera-picker">
+    <header>
+      <strong>Камеры</strong>
+      <span className="dw-count">{online} из {devices.length} в сети</span>
+      <div className="dw-tools">
+        <ProxyHelp />
+        {onWall && <button className="dw-accent" onClick={onWall} title="До четырёх камер одновременно">
+          <AppstoreOutlined />Видеостена
+        </button>}
+      </div>
+    </header>
+    <div className="camera-browser-tools">
+      <label><SearchOutlined /><input type="search" ref={input} placeholder="Номер, имя или адрес" title="Поиск по номеру, имени, серийному номеру или адресу · Ctrl K"
+        aria-label="Поиск камеры" value={query} onChange={e => onQuery(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === "Enter" && filtered.length === 1 && !filtered[0].is_blocked) onSelectDevice(filtered[0]);
+        }} /></label>
+      <button title="Обновить список камер" disabled={loading} onClick={onRefresh}><ReloadOutlined spin={loading} /></button>
+      <div role="group" aria-label="Состояние терминала">
+        {[["all", "Все"], ["online", "В сети"], ["offline", "Офлайн"]].map(([value, name]) =>
+          <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{name}</button>)}
+      </div>
+      <div role="group" aria-label="Вид каталога камер">
+        <button aria-label="Сетка" aria-pressed={grid} title="Сетка" onClick={() => setGrid(true)}><AppstoreOutlined /><span>Сетка</span></button>
+        <button aria-label="Список" aria-pressed={!grid} title="Список" onClick={() => setGrid(false)}><BarsOutlined /><span>Список</span></button>
+      </div>
     </div>
-    <Segmented block size="small" value={filter} onChange={setFilter} options={[
-      { value: "all", label: `Все · ${devices.length}` }, { value: "online", label: `В сети · ${online}` },
-      { value: "offline", label: `Офлайн · ${devices.length - online}` },
-    ]} />
-    <Segmented aria-label="Вид каталога камер" value={view} onChange={setView} options={[{ value: "grid", label: "Сетка" }, { value: "list", label: "Список" }]} />
-    <Spin spinning={!!loading}><div className={`camera-picker-list camera-picker-${view}`} role="list" aria-label="Камеры">
-      {!filtered.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Камеры не найдены" />}
-      {filtered.map(device => <div role="listitem" key={device.device_id}><button type="button"
-        className={`camera-picker-item ${selectedDevice?.device_id === device.device_id ? "selected" : ""}`}
-        aria-current={selectedDevice?.device_id === device.device_id ? "true" : undefined}
-        disabled={device.is_blocked} onClick={() => onSelectDevice(device)}>
-        <span className="camera-picker-icon"><VideoCameraOutlined /></span>
-        <span className="camera-picker-copy"><strong>{terminalNames[device.device_id] || `Камера ${device.device_id}`}</strong>
-          <small>{terminalNames[device.device_id] ? `№ ${device.device_id} · ` : ""}{terminalAddresses[device.device_id] || "Адрес не задан"}</small></span>
-        <span className={`camera-presence ${device.status === "online" ? "online" : "offline"}`} title="Связь с терминалом">
-          <i />{device.status === "online" ? "В сети" : "Офлайн"}</span>
-        {selectedDevice?.device_id === device.device_id && <CheckOutlined className="camera-picker-check" />}
-      </button></div>)}
-    </div></Spin>
+    <div className="camera-picker-list" data-grid={grid} role="list" aria-label="Камеры" aria-busy={loading}>
+      {filtered.map(device => {
+        const id = device.device_id;
+        const active = device.status === "online" && !device.is_blocked;
+        const name = terminalNames[id] || device.description || `Камера ${id}`;
+        return <div role="listitem" key={id}><button type="button" className="camera-picker-item"
+          aria-current={selectedDevice?.device_id === id} disabled={device.is_blocked} onClick={() => onSelectDevice(device)}
+          title={[name, terminalAddresses[id], device.sn].filter(Boolean).join(" · ")}>
+          <span className="camera-picker-icon"><VideoCameraOutlined /></span>
+          <strong>{name}</strong>
+          <span className="camera-presence" data-online={active} title="Связь с терминалом"><i />
+            {device.is_blocked ? "Блокировка" : active ? "В сети" : "Офлайн"}</span>
+          <small>№ {id}　{terminalAddresses[id] || device.sn}</small>
+          {active && <PlayCircleOutlined />}
+        </button></div>;
+      })}
+      {!filtered.length && <div className="camera-empty">
+        <VideoCameraOutlined />
+        <p>{loading ? "Загрузка камер…" : "Нет подходящих камер"}</p>
+        {(query || filter !== "all") && <button onClick={() => { onQuery(""); setFilter("all"); }}>Сбросить фильтры</button>}
+      </div>}
+    </div>
+    <footer>Выберите камеру для просмотра и настройки{onWall ? " или откройте видеостену для наблюдения за несколькими камерами." : "."}</footer>
   </div>;
 }

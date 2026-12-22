@@ -17,7 +17,7 @@ import {
   Typography,
 } from "antd";
 import { AppstoreOutlined, DesktopOutlined, VideoCameraOutlined } from "@ant-design/icons";
-import { DesktopWall } from "../components/video/DesktopWall";
+import { VideoWall } from "../components/video/VideoWall";
 import { acquirePublisher, janusTarget, releaseOnPageHide, releasePublisher } from "../utils/videoPublisher";
 import type { DeviceListItem } from "../api/devices";
 import { loadDeviceDirectory } from "../api/deviceDirectory";
@@ -53,8 +53,7 @@ import type { StreamStage } from "../components/video/StreamControls";
 import RefusalReasonCard from "../components/RefusalReasonCard";
 import { CameraSettings } from "../components/video/CameraSettings";
 import { CameraAttempt } from "../utils/cameraAttempt";
-import { admitCamera, readCameraForStart } from "../utils/cameraAdmission";
-import { browserVideoCodecs } from "../utils/browserVideoCodecs";
+import { prepareCameraPublisher } from "../utils/cameraAdmission";
 import { isVideoSessionConflict, videoErrorMessage } from "../utils/videoErrors";
 
 
@@ -783,26 +782,9 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     try {
       // Resolve the browser path before acquiring a lease or starting a metered source.
       const wsUrl = getJanusWsUrl("/janus-ws");
-      const [, observation] = await Promise.all([
-        client.prepare(wsUrl),
-        cameraOnly ? readCameraForStart(deviceId, attempt) : undefined,
-      ]);
-      attempt.check();
       if (cameraOnly) {
-        if (!observation) throw new Error("Нет сведений о камере");
-        const camera = observation.snapshot?.cameras.find(c => c.camera_id === "cam:ip000001");
-        const candidates = camera?.discovery?.candidates.filter(c => c.port_verified && c.auth === "verified") ?? [];
-        if (!camera?.discovery || candidates.length !== 1) throw new Error("Выберите одну подтверждённую камеру на port-2 и обновите сведения");
-        const ready = await admitCamera(deviceId, {
-          enrollmentWake: !!camera.enrollment_wake_v1,
-          source_id: "cam:ip000001", physical_camera_mac: candidates[0].mac,
-          discovery_generation: camera.discovery.generation, codec_policy: codecPolicy,
-          profile_id: selectedProfile as "low" | "default",
-          browser_codecs: browserVideoCodecs(),
-        }, attempt, setStatusText);
-        admissionTicket = ready.ticket;
-        await client.prepare(wsUrl);
-      }
+        admissionTicket = await prepareCameraPublisher(deviceId, attempt, client, wsUrl, codecPolicy, selectedProfile, setStatusText);
+      } else await client.prepare(wsUrl);
       attempt.check();
       setStatusText("Запуск видео…");
       // 1. Оператор запрашивает аренду со scope 'stream'
@@ -999,7 +981,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   const visibleDevices = useMemo(() => {
     const term = query.trim().toLowerCase();
     if (!term) return devices;
-    return devices.filter(d => [d.device_id, d.sn, terminalNames[d.device_id], terminalAddresses[d.device_id]]
+    return devices.filter(d => [d.device_id, d.sn, d.description, terminalNames[d.device_id], terminalAddresses[d.device_id]]
       .join(" ").toLowerCase().includes(term));
   }, [query, devices, terminalNames, terminalAddresses]);
   const treeData = useMemo(() => visibleDevices.map(d => ({
@@ -1048,12 +1030,13 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     } finally { selectionPending.current = false; }
   };
   const showPlayer = selectedDevice && (cameraOnly ? !cameraCatalog : !!openedSource);
-  const mayOpenWall = !cameraOnly && canView && isOperator;
-  if (mayOpenWall && searchParams.get("wall") === "1" && !selectedDevice) {
-    return <DesktopWall devices={visibleDevices} names={terminalNames} addresses={terminalAddresses}
+  const mayOpenWall = canView && isOperator;
+  if (mayOpenWall && searchParams.get("wall") === "1" && !searchParams.has("device_id") && !searchParams.has("sn")) {
+    return <VideoWall camera={cameraOnly} org={orgId} devices={visibleDevices} names={terminalNames} addresses={terminalAddresses}
       loading={loadingDevices} refresh={loadDevices} query={query} onQuery={setQuery}
       mobile={isMobile} exit={() => setSearchParams({}, { replace: true })} />;
   }
+  const openWall = () => { if (!busy && !isSessionActive && !openedSource && mayOpenWall) setSearchParams({ wall: "1" }); };
   const search = <Input.Search allowClear placeholder="Номер, название или адрес" value={query} onChange={e => setQuery(e.target.value)} />;
   return (
     <div className="video-browser">
@@ -1074,12 +1057,13 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           treeData={treeData} />
       </aside>}
       <main>
-        {cameraOnly && <div hidden={!!showPlayer}><CameraPicker devices={devices} terminalAddresses={terminalAddresses}
+        {cameraOnly && <div hidden={!!showPlayer}><CameraPicker devices={visibleDevices} query={query} onQuery={setQuery}
+          onWall={mayOpenWall && !isSessionActive && !busy ? openWall : undefined} terminalAddresses={terminalAddresses}
           terminalNames={terminalNames} selectedDevice={selectedDevice} loading={loadingDevices} onRefresh={loadDevices}
           onSelectDevice={d => void selectDevice(d)} /></div>}
         {!cameraOnly && <nav aria-label="Навигация по экранам">
           {mayOpenWall && <Button icon={<AppstoreOutlined />} type="primary" disabled={busy || isSessionActive || !!openedSource}
-            onClick={() => setSearchParams({ wall: "1" })}>Видеостена</Button>}
+            onClick={openWall}>Видеостена</Button>}
           <ProxyHelp />
           {!isMobile && <Button onClick={() => setTreeVisible(v => !v)}>{treeVisible ? "Скрыть дерево" : "Показать дерево"}</Button>}
           <Button loading={loadingDevices} disabled={busy || !!showPlayer}

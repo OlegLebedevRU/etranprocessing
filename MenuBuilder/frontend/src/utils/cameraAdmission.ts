@@ -1,3 +1,6 @@
+import type { JanusStreamingClient } from "../api/janusClient";
+import type { CodecPolicy } from "../api/video";
+import { browserVideoCodecs } from "./browserVideoCodecs";
 import { waitForChange } from "./portalChanges";
 import { cameraEnrollment, cameraReadiness, commandCamera, getCamera, getCameraCommand, prepareCamera, type CameraPreparation } from "../api/cameras";
 import type { CameraAttempt } from "./cameraAttempt";
@@ -101,4 +104,30 @@ export async function admitCamera(device: number, { enrollmentWake, ...selection
   }
   stage("Проверка готовности терминала…");
   return attempt.wait(api.cameraReadiness(device, prepared, attempt.signal));
+}
+
+// Both a single player and a wall tile must verify the physical source before acquiring a lease.
+export async function prepareCameraPublisher(
+  deviceId: number, attempt: CameraAttempt, client: Pick<JanusStreamingClient, "prepare">,
+  wsUrl: string, codecPolicy: CodecPolicy, selectedProfile: string, setStatusText: (stage: string) => void,
+) {
+  const [, observation] = await Promise.all([
+    client.prepare(wsUrl),
+    readCameraForStart(deviceId, attempt),
+  ]);
+  attempt.check();
+  const camera = observation.snapshot?.cameras.find(c => c.camera_id === "cam:ip000001");
+  const candidates = camera?.discovery?.candidates.filter(c => c.port_verified && c.auth === "verified") ?? [];
+  if (!camera?.discovery || candidates.length !== 1) throw new Error("Выберите одну подтверждённую камеру на port-2 и обновите сведения");
+  const ready = await admitCamera(deviceId, {
+    enrollmentWake: !!camera.enrollment_wake_v1,
+    source_id: "cam:ip000001", physical_camera_mac: candidates[0].mac,
+    discovery_generation: camera.discovery.generation, codec_policy: codecPolicy,
+    profile_id: selectedProfile as "low" | "default",
+    browser_codecs: browserVideoCodecs(),
+  }, attempt, setStatusText);
+  // Admission may outlive an idle Janus connection.
+  await client.prepare(wsUrl);
+  attempt.check();
+  return ready.ticket;
 }
