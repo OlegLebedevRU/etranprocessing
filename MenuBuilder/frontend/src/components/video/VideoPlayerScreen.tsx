@@ -1,10 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Button, Empty, Segmented, Spin, theme } from "antd";
+import React, { useEffect, useState } from "react";
+import { Button, Empty, Spin, theme } from "antd";
 import {
   AlertOutlined,
   DisconnectOutlined,
-  FullscreenExitOutlined,
-  FullscreenOutlined,
   LockOutlined,
   ReloadOutlined,
   VideoCameraOutlined,
@@ -20,7 +18,6 @@ export interface VideoPlayerScreenProps {
   monitor: VideoReceiveMonitor;
   containerRef: React.RefObject<HTMLDivElement | null>;
   displayMode: "fit" | "native";
-  onDisplayMode: (mode: "fit" | "native") => void;
   onFrameStateChange: (fresh: boolean) => void;
   onResolutionChange: (resolution: string) => void;
   selectedDevice: DeviceListItem | null;
@@ -33,7 +30,9 @@ export interface VideoPlayerScreenProps {
   cameraOnly?: boolean;
   streamMode?: string;
   fullSourceFrame?: boolean;
-  qualityOverlay?: React.ReactNode;
+  pointerPaused: boolean;
+  onPointerPaused: React.Dispatch<React.SetStateAction<boolean>>;
+  onGeometryKnown: (known: boolean) => void;
   onRetryStream?: () => void;
   onRefreshTerminal?: () => void;
   // Remote control
@@ -53,7 +52,6 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
   monitor,
   containerRef: playerContainerRef,
   displayMode,
-  onDisplayMode,
   onFrameStateChange,
   onResolutionChange,
   selectedDevice,
@@ -66,7 +64,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
   cameraOnly,
   streamMode,
   fullSourceFrame,
-  qualityOverlay,
+  pointerPaused, onPointerPaused, onGeometryKnown,
   onRetryStream,
   onRefreshTerminal,
   rc,
@@ -75,9 +73,6 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
   const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight);
-  const [fullscreenControlsVisible, setFullscreenControlsVisible] = useState(true);
-  const hideControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const isTerminalOnline = selectedDevice?.status === "online";
   const isControlActive = isSessionActive && rc.status === "active";
   const isStarting = streamStage === "starting";
@@ -86,7 +81,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
   const isFailed = streamStage === "failed" || Boolean(errorMessage);
   const isNativeSize = isLive && !isControlActive && displayMode === "native" && videoSize.width > 0;
   const sourceAspect = videoSize.width > 0 && videoSize.height > 0 ? videoSize.width / videoSize.height : 16 / 9;
-  const reservedHeight = cameraOnly ? 112 : window.innerWidth < 700 ? 210 : 140;
+  const reservedHeight = 120;
 
   useEffect(() => {
     const onFullscreenChange = () => setIsFullscreen(document.fullscreenElement === playerContainerRef.current);
@@ -129,33 +124,6 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
       onFrameStateChange(false);
     };
   }, [isLive, selectedDevice?.device_id, videoRef, onFrameStateChange, monitor]);
-
-  useEffect(() => () => {
-    if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
-  }, []);
-
-  const showFullscreenControls = () => {
-    setFullscreenControlsVisible(true);
-    if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
-    hideControlsTimer.current = setTimeout(() => setFullscreenControlsVisible(!!document.activeElement?.closest("[data-fullscreen-controls]")), 2500);
-  };
-
-  useEffect(() => {
-    if (isFullscreen) showFullscreenControls();
-    return () => { if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current); };
-  }, [isFullscreen]);
-
-  // Полноэкранный режим плеера
-  const toggleFullscreen = () => {
-    const container = playerContainerRef.current;
-    if (!container) return;
-
-    if (!document.fullscreenElement) {
-      void container.requestFullscreen().catch(() => {});
-    } else {
-      void document.exitFullscreen().catch(() => {});
-    }
-  };
 
   // 1. Состояние: терминал не выбран
   if (!selectedDevice) {
@@ -272,7 +240,6 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
     <div
       ref={playerContainerRef}
       data-testid="video-player"
-      onPointerMove={isFullscreen ? showFullscreenControls : undefined}
       style={{
         position: "relative",
         width: "100%",
@@ -328,9 +295,9 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
         />
       </div>
 
-      {isSessionActive && qualityOverlay}
       {/* Оверлей управления мышью и клавиатурой */}
       <RemoteControlOverlay
+        pointerPaused={pointerPaused} onPointerPaused={onPointerPaused} onGeometryKnown={onGeometryKnown}
         fullSourceFrame={fullSourceFrame}
         videoRef={videoRef}
         active={isControlActive}
@@ -343,11 +310,6 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
         isCameraMode={isCameraMode}
         streamMode={streamMode}
       />
-
-      {isFullscreen && <div data-fullscreen-controls onFocus={showFullscreenControls} style={{ position: "absolute", bottom: 12, right: 12, zIndex: 20, display: "flex", gap: 8, opacity: fullscreenControlsVisible ? 1 : 0, pointerEvents: fullscreenControlsVisible ? "auto" : "none", transition: "opacity .2s" }}>
-        <Segmented aria-label="Масштаб видео в браузере" value={isControlActive ? "fit" : displayMode} onChange={value => onDisplayMode(value as "fit" | "native")} options={[{ label: "Вписать", value: "fit" }, { label: "Исходный размер", value: "native", disabled: isControlActive }]} />
-        <Button aria-label="Выйти из полноэкранного режима" icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />} onClick={toggleFullscreen} />
-      </div>}
 
       {isStarting && (
         <div

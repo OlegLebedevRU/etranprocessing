@@ -15,6 +15,7 @@ const videoErrors: Record<string, string> = {
   no_hardware_mft: "Аппаратный кодировщик H.265 недоступен. Выберите H.264.",
   os_api_unavailable: "Система терминала не поддерживает новый кодировщик. Выберите H.264.",
   server_hevc_unavailable: "Медиасервис не подтвердил поддержку выбранного кодека.",
+  media_route_busy: "Видеоканал занят или предыдущая трансляция ещё завершается. Повторите запуск через минуту.",
   server_unavailable: "Медиасервис недоступен. Проверьте соединение с сервером.",
   server_format_unsupported: "Медиасервис не поддерживает формат выбранного источника.",
   profile_unsupported: "Источник не поддерживает выбранное качество. Выберите другой профиль или H.264.",
@@ -28,6 +29,7 @@ export function videoErrorMessage(code?: string): string | undefined {
 }
 
 export function isVideoSessionConflict(raw: string): boolean {
+  if (raw === "media_route_busy") return false;
   return raw === "camera_busy_stream" || raw === "session_busy" || raw === "lease_taken" ||
     (!raw.startsWith("camera_") && (raw.includes("lease_taken") || raw.includes("session_busy") || raw.includes("busy")));
 }

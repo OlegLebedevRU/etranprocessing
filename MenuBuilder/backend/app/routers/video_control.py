@@ -74,6 +74,7 @@ from app.services.video_contract import (
     VideoContractOrchestrator,
     load_video_status,
     stop_legacy_route,
+    verify_publisher_lease,
 )
 
 logger = logging.getLogger(__name__)
@@ -1389,6 +1390,22 @@ async def stop_device_stream(
     active_before = await L4DeskRepository(db).get_active_session_by_terminal_id(
         terminal.id, lease_id=lease_id, channel="video"
     )
+    return await _stop_video(
+        db, terminal, device_id, org_id, user, lease_id, active_before
+    )
+
+
+async def _stop_video(
+    db: AsyncSession,
+    terminal: Terminal,
+    device_id: int,
+    org_id: int,
+    user: dict[str, Any],
+    lease_id: str | None,
+    active_before: L4DeskRemoteSession | None,
+    *,
+    releasing: bool = False,
+) -> StreamStopResponse:
     camera_context = camera_session_state_options(active_before)
     status_data: dict[str, Any] = {}
     # Before START commits, a lookup by SN may select a sibling channel.
@@ -1443,6 +1460,18 @@ async def stop_device_stream(
         == stream_id
     )
     session = _media_session(terminal.sn, lease_id, org_id, user, camera_context)
+    if releasing:
+        authorized = await session.publisher_status(status_data)
+        verify_publisher_lease(authorized, lease_id, user)
+        if not stream_id or any(
+            epoch and epoch != stream_id
+            for epoch in (
+                authorized["lease"].get("stream_instance_id"),
+                lease_info.get("stream_instance_id"),
+                stream.get("stream_instance_id"),
+            )
+        ):
+            raise HTTPException(409, detail={"code": "stream_mismatch"})
     async with session.stop(status_data, stream_id) as (res, confirmed):
         clear_mountpoint_pin(device_id, lease_id=lease_id)
         if stream_id:
@@ -1700,18 +1729,49 @@ async def release_device_control_lease(
     """Release active control lease."""
     terminal = await _verify_device_access(device_id, user, db)
     org_id = terminal.org_id if user.get("is_superuser") else resolve_org_id(user)
+    active_sess = await L4DeskRepository(db).get_active_session_by_terminal_id(
+        terminal.id, lease_id=lease_id
+    )
+    # pagehide has one keepalive request. STOP needs the provider epoch
+    # and descriptor while app1 still owns the lease.
+    stopped = False
+    if (
+        isinstance(active_sess, L4DeskRemoteSession)
+        and active_sess.session_type == "video"
+        and active_sess.provider_lease_id == lease_id
+        and active_sess.provider_session_id
+    ):
+        await require_operator_user(user)
+        try:
+            await _stop_video(
+                db,
+                terminal,
+                device_id,
+                org_id,
+                user,
+                lease_id,
+                active_sess,
+                releasing=True,
+            )
+            stopped = True
+        except (HTTPException, MediaOrchestratorError) as exc:
+            if isinstance(exc, HTTPException) and exc.status_code == 403:
+                raise
+            logger.warning(
+                "Video STOP before release failed for device %s (%s)",
+                device_id,
+                exc.status_code,
+            )
     await iot_client.remote_input_release(
         lease_id=lease_id,
         org_id=org_id,
         user=user,
     )
+    if stopped:
+        return
     clear_mountpoint_pin(device_id, lease_id=lease_id)
     if destroy_mountpoint:
         await stop_legacy_route(media_orchestrator_client, terminal.sn, lease_id, None)
-    repo = L4DeskRepository(db)
-    active_sess = await repo.get_active_session_by_terminal_id(
-        terminal.id, lease_id=lease_id
-    )
     if isinstance(active_sess, L4DeskRemoteSession):
         await _close_local_session(
             db,

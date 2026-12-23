@@ -1,8 +1,11 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Button, Popover, Segmented, Select, Switch, Tooltip, Typography } from "antd";
+import { Button, Popover, Segmented, Select, Tooltip, Typography } from "antd";
 import { useCameraTools } from "./CameraToolsContext";
 import {
+  AppstoreOutlined,
+  WarningOutlined,
+  PauseOutlined,
   FullscreenOutlined,
   ReloadOutlined,
   SwapOutlined,
@@ -54,9 +57,15 @@ interface VideoToolbarProps {
   cameraOnly?: boolean;
   settingsBusy?: boolean;
   cameraStartReady?: boolean;
-  cameraMetrics?: ReactNode;
-  cameraShowStats?: boolean;
-  onCameraShowStats?: (show: boolean) => void;
+  metrics?: ReactNode;
+  qualityReduced: boolean;
+  onWall?: () => void;
+  treeToggle?: ReactNode;
+  onSources: () => void;
+  wallBusy?: boolean;
+  pointerPaused: boolean;
+  onPausePointer: () => void;
+  geometryKnown: boolean;
 }
 
 export function VideoToolbar(props: VideoToolbarProps) {
@@ -80,6 +89,9 @@ export function VideoToolbar(props: VideoToolbarProps) {
           : stage === "failed"
             ? "Ошибка"
             : "Не запущена";
+  const input = props.control.rcStatus === "active" && !props.cameraOnly;
+  const warning = input && !props.geometryKnown ? "Геометрия экрана не подтверждена. Управление мышью приостановлено."
+    : running && props.qualityReduced ? "Качество временно снижено для уменьшения задержки" : "";
   const settings = (
     <div
       style={{ display: "flex", flexDirection: "column", gap: 12, width: 250 }}
@@ -158,33 +170,37 @@ export function VideoToolbar(props: VideoToolbarProps) {
   </Popover>;
   return (
     <div
-      className={`video-toolbar${props.cameraOnly ? " camera-toolbar" : ""}`}
+      className="video-toolbar media-toolbar"
       role="toolbar"
       aria-label="Управление видеотрансляцией"
     >
       <div className="video-toolbar-context">
+        {props.treeToggle}
         <Button
           aria-label={props.cameraOnly ? "Выбрать камеру" : "Сменить терминал"}
-          type={props.cameraOnly ? "default" : "primary"}
+          type="default"
           icon={props.cameraOnly ? <VideoCameraOutlined /> : <SwapOutlined />}
           onClick={props.onSelectTerminal}
         >
-        {props.cameraOnly ? <span className="camera-picker-label">Камеры</span> : "Сменить терминал"}
+          <span className="camera-picker-label">{props.cameraOnly ? "Камеры" : "Экраны"}</span>
         </Button>
         <Tooltip
-          title={[props.name, props.address, device.sn]
+          title={[props.name, props.address, device.sn, !props.cameraOnly && (active ? "Остановить трансляцию и выбрать другой источник" : "Выбрать источник")]
             .filter(Boolean)
             .join(" · ")}
         >
-          <Typography.Text ellipsis className="video-terminal-label">
+          <button type="button" className="video-terminal-label" disabled={props.cameraOnly} onClick={props.onSources}
+            aria-label={props.cameraOnly ? "Камера № " + device.device_id : "Выбрать источник"}>
             № {device.device_id}
             {props.name ? ` · ${props.name}` : ""}
-          </Typography.Text>
+            {!props.cameraOnly && props.sourceLabel && <small>{props.sourceLabel}</small>}
+          </button>
         </Tooltip>
       </div>
       <div className="video-toolbar-actions">
-        {props.cameraOnly && <ProxyHelp />}
-        {(operator || props.cameraOnly) && (
+        {props.onWall && <Button icon={<AppstoreOutlined />} aria-label="Видеостена" disabled={props.wallBusy}
+          onClick={props.onWall}><span className="camera-picker-label">Видеостена</span></Button>}
+        <ProxyHelp />
           <Tooltip
             title={
               !active && device.status !== "online"
@@ -199,7 +215,7 @@ export function VideoToolbar(props: VideoToolbarProps) {
             <span>
               <Button
                 aria-label={
-                  stage === "starting" ? "Отменить запуск" : props.cameraOnly ? active ? "Остановить просмотр" : "Начать просмотр" : active ? "Остановить трансляцию" : "Запустить трансляцию"
+                  stage === "starting" ? "Отменить запуск" : props.cameraOnly || !operator ? active ? "Остановить просмотр" : "Начать просмотр" : active ? "Остановить трансляцию" : "Запустить трансляцию"
                 }
                 type="primary"
                 danger={active}
@@ -210,39 +226,32 @@ export function VideoToolbar(props: VideoToolbarProps) {
                 }
                 onClick={active || stage === "starting" ? props.onStop : props.onStart}
               >
-                <span className={props.cameraOnly ? "camera-play-label" : undefined}>{stage === "starting" ? props.cameraOnly ? "Отмена" : "Отменить запуск" : props.cameraOnly ? active ? "Стоп" : "Смотреть" : active ? "Стоп" : "Запустить"}</span>
+                <span className="camera-play-label">{stage === "starting" ? props.cameraOnly ? "Отмена" : "Отменить запуск" : props.cameraOnly || !operator ? active ? "Стоп" : "Смотреть" : active ? "Стоп" : "Запустить"}</span>
               </Button>
             </span>
           </Tooltip>
-        )}
         {props.cameraOnly && camera?.tools}
-        {props.cameraOnly ? <Popover destroyOnHidden placement="bottomRight" trigger={["hover", "focus"]} open={statusOpen || statusPinned}
+        <Popover destroyOnHidden placement="bottomRight" trigger={["hover", "focus"]} open={statusOpen || statusPinned}
           onOpenChange={setStatusOpen} content={<div className="camera-status-content">
-            {camera?.summary}
-            {props.cameraMetrics && <div className="camera-status-metrics">{props.cameraMetrics}</div>}
-            <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8 }}>
-              <Switch size="small" aria-label="Статистика поверх видео" checked={props.cameraShowStats} onChange={props.onCameraShowStats} />Статистика поверх видео
-            </label>
+            {warning && <strong style={{ color: "var(--ant-color-warning-text, #ad6800)" }}>{warning}</strong>}
+            <div>{[props.statusText, props.sourceLabel, props.resolution].filter(Boolean).join(" · ")}</div>
+            {input && <div>Щёлкните по видео для ввода с клавиатуры. F8 удерживает и отпускает курсор.</div>}
+            {props.cameraOnly && camera?.summary}
+            {props.metrics && <div className="camera-status-metrics">{props.metrics}</div>}
           </div>}>
-          <button type="button" aria-label="Состояние камеры и потока" title={status} aria-expanded={statusOpen || statusPinned}
+          <button type="button" aria-label={props.cameraOnly ? "Состояние камеры и потока" : "Состояние экрана и потока"}
+            aria-expanded={statusOpen || statusPinned} data-warning={!!warning}
             className={`video-stream-status ${live ? "live" : running || stage === "starting" ? "waiting" : stage === "failed" ? "failed" : ""}`}
             onClick={() => { setStatusPinned(!statusPinned); setStatusOpen(!statusPinned); }}
+            onBlur={() => setStatusPinned(false)}
             onKeyDown={e => { if (e.key === "Escape") { setStatusPinned(false); setStatusOpen(false); e.currentTarget.blur(); } }}>
-            <span className="video-status-dot" /><span role="status">{status}</span> <InfoCircleOutlined />
+            <span className="video-status-dot" /><span role="status">{live && props.qualityReduced ? "Качество ↓" : status}<span className="video-sr">{warning}</span></span>
+            {warning ? <WarningOutlined /> : <InfoCircleOutlined />}
           </button>
-        </Popover> : <Tooltip
-          title={[props.statusText, props.sourceLabel, props.resolution]
-            .filter(Boolean)
-            .join(" · ")}
-        >
-          <span
-            tabIndex={0}
-            role="status"
-            className={`video-stream-status ${live ? "live" : running ? "waiting" : ""}`}
-          >
-            <span className="video-status-dot" />
-            {status}
-          </span>
+        </Popover>
+        {input && <Tooltip title={props.pointerPaused ? "Возобновить ввод · F8" : "Удержать курсор · F8"}>
+          <Button aria-label="Удержать курсор" aria-pressed={props.pointerPaused} icon={<PauseOutlined />}
+            type={props.pointerPaused ? "primary" : "default"} onClick={props.onPausePointer} />
         </Tooltip>}
         {operator && !props.cameraOnly && <RemoteControlPanel {...props.control} compact />}
         {!props.cameraOnly && <Popover trigger="click" placement="bottomRight" content={settings}>

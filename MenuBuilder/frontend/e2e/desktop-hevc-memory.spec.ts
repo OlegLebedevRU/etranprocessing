@@ -85,7 +85,7 @@ test("desktop transport rejection shows configuration cause and releases the pen
   await expect(page.getByText("Unsupported source format", { exact: false })).toHaveCount(0);
   await expect.poll(() => actions.filter(action => action.startsWith("DELETE control/lease/")).length).toBe(1);
   expect(actions.filter(action => action === "POST stream/start")).toHaveLength(1);
-  expect(actions).toContain("POST stream/stop");
+  expect(actions).not.toContain("POST stream/stop");
   expect(observed.writes).toEqual([]); // All writes were intercepted by this fixture.
 });
 

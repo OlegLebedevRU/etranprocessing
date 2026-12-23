@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { AppstoreOutlined, CloseOutlined, DesktopOutlined, ExpandOutlined, FullscreenExitOutlined,
   FullscreenOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MinusOutlined, PlusOutlined,
   ReloadOutlined, SearchOutlined, SwapOutlined, VideoCameraOutlined } from "@ant-design/icons";
@@ -21,12 +21,12 @@ interface Props {
   onQuery: (query: string) => void;
   mobile: boolean;
   exit: () => void;
+  handoff: RefObject<WallEntry | null>;
 }
 
 type Monitor = { source: string; label: string };
-type Tile = Monitor & {
-  device: DeviceListItem; name: string; phase: WallPhase; error?: string; stream: WallStream;
-};
+export type WallEntry = Monitor & { device: DeviceListItem; stream: WallStream };
+type Tile = WallEntry & { name: string; phase: WallPhase; error?: string };
 const labels = {
   queued: "В очереди", connecting: "Соединение…", waiting: "Ждём первый кадр",
   live: "В эфире", quiet: "Нет новых кадров", closing: "Остановка…", error: "Нет видео",
@@ -58,7 +58,7 @@ function Picture({ tile }: { tile: Tile }) {
     }} />;
 }
 
-export function VideoWall({ camera, org, devices, names, addresses, mobile, loading, query, onQuery, refresh, exit }: Props) {
+export function VideoWall({ camera, org, devices, names, addresses, mobile, loading, query, onQuery, refresh, exit, handoff }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [sidebar, setSidebar] = useState(!mobile);
   const [online, setOnline] = useState(true);
@@ -81,7 +81,20 @@ export function VideoWall({ camera, org, devices, names, addresses, mobile, load
   const zoom = focus !== null && slots[focus] && count > 1 ? focus : null;
   const cancelRequests = () => { requests.current.clear(); setPending([]); setChoices({}); };
 
-  useEffect(() => {
+  const listener = (stream: WallStream) => (phase: WallPhase, error?: string) => {
+    if (current.current.some(t => t?.stream === stream))
+      update(current.current.map(t => t?.stream === stream ? { ...t, phase, error } : t));
+  };
+
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    const entry = handoff.current;
+    if (entry) {
+      handoff.current = null;
+      current.current = [{ ...entry, phase: "waiting", name: names[entry.device.device_id] }];
+      entry.stream.listen(listener(entry.stream));
+    }
     const changed = () => setFull(document.fullscreenElement === root.current);
     const hide = () => {
       cancelRequests();
@@ -93,8 +106,14 @@ export function VideoWall({ camera, org, devices, names, addresses, mobile, load
       document.removeEventListener("fullscreenchange", changed);
       window.removeEventListener("pagehide", hide);
       requests.current.clear();
-      current.current.forEach(t => void t?.stream.close());
-      current.current = [];
+      mounted.current = false;
+      // StrictMode remounts effects synchronously, retaining the same live tile.
+      queueMicrotask(() => {
+        if (mounted.current) return;
+        const tiles = current.current;
+        current.current = [];
+        tiles.forEach(t => void t?.stream.close());
+      });
     };
   }, []);
 
@@ -162,10 +181,8 @@ export function VideoWall({ camera, org, devices, names, addresses, mobile, load
     const empty = list.indexOf(null);
     const index = existing >= 0 ? existing : empty >= 0 ? empty : list.length;
     if (index >= 4) { setNote("Четыре области заняты. Сначала остановите одну трансляцию."); return; }
-    const stream = new WallStream(device.device_id, monitor.source, (phase, error) => {
-      if (current.current.some(t => t?.stream === stream))
-        update(current.current.map(t => t?.stream === stream ? { ...t, phase, error } : t));
-    }, org);
+    const stream = new WallStream(device.device_id, monitor.source, () => {}, org);
+    stream.listen(listener(stream));
     list[index] = { ...monitor, device, stream, phase: "queued", name: names[device.device_id] };
     update(list);
     peek.current = null;
@@ -328,7 +345,6 @@ export function VideoWall({ camera, org, devices, names, addresses, mobile, load
                 {t.phase !== "live" && t.phase !== "quiet" && <span className="dw-state">
                   {t.phase !== "error" && <ReloadOutlined spin />} {t.error || labels[t.phase]}
                 </span>}
-                {t.phase === "quiet" && <span className="dw-stale">Нет новых кадров</span>}
               </button>
               {t.phase === "error" && <button className="dw-retry" onClick={() => add(t.device,
                 { source: t.source, label: t.label }, t)}><ReloadOutlined /> Повторить</button>}

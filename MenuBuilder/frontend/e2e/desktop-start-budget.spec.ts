@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 // No producer, external WebSocket, or device is contacted.
 async function portal(page: Page, probe?: { viewers: number; step: number }) {
   const posts: { path: string; body: any }[] = [];
+  const releases: string[] = [];
   let completeLease: (() => void) | undefined;
   let completeStart: (() => void) | undefined;
   let signaling = 0;
@@ -21,6 +22,7 @@ async function portal(page: Page, probe?: { viewers: number; step: number }) {
   });
   await page.route("**/api/**", async route => {
     const request = route.request();
+    if (request.method() === "DELETE") releases.push(new URL(request.url()).pathname);
     const path = new URL(request.url()).pathname;
     if (request.method() === "POST") posts.push({ path, body: request.postData() ? request.postDataJSON() : null });
     let data: any = {};
@@ -52,7 +54,7 @@ async function portal(page: Page, probe?: { viewers: number; step: number }) {
   await expect(page.getByRole("button", { name: /Fixture display/ })).toBeEnabled();
   expect(posts).toHaveLength(0);
   expect(openings).toBe(0);
-  return { posts, openings: () => openings, lease: () => completeLease?.(), start: () => completeStart?.(), signaling: () => signaling };
+  return { posts, releases, openings: () => openings, lease: () => completeLease?.(), start: () => completeStart?.(), signaling: () => signaling };
 }
 
 for (const [leaseDelay, startDelay] of [[0, 35000], [9000, 115000]]) {
@@ -109,6 +111,15 @@ test("one lease renews while input attaches and detaches", async ({page}) => {
   await expect.poll(()=>renewals).toBe(2);
   expect(state.posts.filter(p=>p.path.endsWith("/control/lease"))).toHaveLength(1);
   expect(commands).toHaveLength(2);
+  await page.getByRole("button", { name: "Включить управление", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Отключить управление", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Видеостена", exact: true }).click();
+  await expect(page.getByTitle("Остановить экран 773")).toBeVisible();
+  expect(state.posts.filter(p => p.path.endsWith("/control/scope")).map(p => p.body.scope)).toEqual(["input","stream","input","stream"]);
+  expect(state.openings()).toBe(1);
+  expect(state.releases).toEqual([]);
+  await page.getByTitle("Остановить экран 773").click();
+  await expect.poll(() => state.releases).toEqual([expect.stringContaining("/control/lease/11111111-")]);
 });
 
 test("cancelled desktop START cannot attach its late response", async ({ page }) => {
@@ -120,7 +131,7 @@ test("cancelled desktop START cannot attach its late response", async ({ page })
   await page.getByText("Отменить запуск", { exact: true }).click();
   await page.clock.fastForward(35000);
   state.start();
-  await expect.poll(() => state.posts.filter(p => p.path.endsWith("/stream/stop")).length).toBeGreaterThan(0);
+  await expect.poll(() => state.releases).toEqual([expect.stringContaining("/control/lease/11111111-")]);
   expect(state.signaling()).toBe(0);
   expect(state.posts.filter(p => p.path.endsWith("/stream/start"))).toHaveLength(1);
 });
@@ -139,6 +150,14 @@ test("selecting a secondary display starts it once and hiding the tree preserves
   await expect(page.getByRole("tree")).toBeVisible();
   expect(state.posts.filter(p => p.path.endsWith("/stream/start"))).toHaveLength(1);
   expect(state.posts.filter(p => p.path.endsWith("/stream/stop"))).toHaveLength(0);
+  for (const width of [1270, 840, 390, 360]) {
+    await page.setViewportSize({ width, height: 780 });
+    const bar = page.getByRole("toolbar");
+    await expect(bar.getByRole("button", { name: "Видеостена" })).toBeEnabled();
+    await expect.poll(() => bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(bar.getByRole("button", { name: "Полноэкранный режим видео" })).toBeInViewport();
+  }
+  expect(state.openings()).toBe(1);
 });
 
 test("a failed Janus handshake never acquires a lease or starts a producer", async ({ page }) => {
@@ -159,6 +178,9 @@ test("a failed Janus handshake never acquires a lease or starts a producer", asy
 test("exclusive decoder adjustment and shared recovery", async ({ page }) => {
   await page.addInitScript(() => {
     let n = 0;
+    // The signaling fixture has no inbound video track. Supply the playing
+    // element that corresponds to its simulated decoder counters.
+    Object.defineProperty(HTMLVideoElement.prototype, "paused", { get: () => false });
     Object.defineProperty(RTCPeerConnection.prototype, "connectionState", { get: () => "connected" });
     Object.defineProperty(RTCPeerConnection.prototype, "getStats", { value: async () => {
       n++;
@@ -174,7 +196,8 @@ test("exclusive decoder adjustment and shared recovery", async ({ page }) => {
   state.lease();
   await expect.poll(() => state.posts.some(p => p.path.endsWith("/stream/start"))).toBe(true);
   state.start();
-  await expect(page.getByTestId("stream-quality-overlay")).toContainText("Перегрузка декодера");
+  await page.getByRole("button", { name: "Состояние экрана и потока" }).hover();
+  await expect(page.getByTestId("stream-quality-details")).toContainText("Перегрузка декодера");
   await expect.poll(() => probe.step, { timeout: 7500 }).toBe(1);
   probe.viewers = 2;
   await expect.poll(() => probe.step, { timeout: 8500 }).toBe(0);

@@ -74,7 +74,7 @@ async function cameraPortal(page: Page, options: { ircut?: boolean; startGate?: 
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const body = request.postData() ? request.postDataJSON() : null;
-    if (request.method() === "POST") posts.push({ path, body });
+    if (request.method() === "POST" || request.method() === "DELETE") posts.push({ path, body });
     let data: any = {};
     if (path === "/api/auth/me") data = { username: "fixture", org_id: 1, role_id: options.viewer ? 4 : 3,
       role: options.viewer ? "viewer" : "user", site_mode: "classic", permissions: ["video:view"], timezone: "UTC" };
@@ -631,9 +631,25 @@ test("camera wall opens only by request and starts each selected camera once wit
   await page.getByText("Продолжить просмотр").click();
   await page.getByTitle("Остановить камеру 4619").click();
   await expect(page.locator(".dw-layout article")).toHaveCount(0);
-  expect(posts.filter(p => p.path.endsWith("/stream/stop"))).toHaveLength(1);
+  expect(posts.filter(p => p.path.includes("/control/lease/11111111-"))).toHaveLength(1);
+  expect(posts.filter(p => p.path.endsWith("/stream/stop"))).toHaveLength(0);
   await page.getByTitle("Закрыть стену").click();
   await expect(page.getByLabel("Поиск камеры")).toHaveValue("Вход");
+});
+
+test("camera goes straight to tile one without repeating admission, lease or START", async ({ page }) => {
+  const posts = await cameraPortal(page, { native: true, playing: true });
+  await page.getByRole("button", { name: "Начать просмотр", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Остановить просмотр" })).toBeVisible();
+  await page.getByRole("button", { name: "Видеостена", exact: true }).click();
+  const tile = page.locator(".dw-layout article").first();
+  await expect(tile).toContainText("4619");
+  expect(posts.filter(p => p.path.endsWith("/stream/start"))).toHaveLength(1);
+  expect(posts.filter(p => p.path.endsWith("/admission/prepare"))).toHaveLength(1);
+  expect(posts.filter(p => p.path.endsWith("/control/lease"))).toHaveLength(1);
+  expect(posts.filter(p => p.path.includes("/control/lease/"))).toHaveLength(0);
+  await tile.getByTitle("Остановить камеру 4619").click();
+  await expect.poll(() => posts.filter(p => p.path.includes("/control/lease/")).length).toBe(1);
 });
 
 test("camera wall cancels pending inventory before any admission or lease", async ({ page }) => {

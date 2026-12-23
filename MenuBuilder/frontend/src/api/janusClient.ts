@@ -72,7 +72,7 @@ export class JanusStreamingClient {
     return (await this.streamInfo())?.viewers === 1;
   }
   private iceServers: RTCIceServer[];
-  private onRemoteTrack: (stream: MediaStream) => void;
+  private onRemoteTrack!: JanusClientOptions['onRemoteTrack'];
   private onIceFailed?: JanusClientOptions["onIceFailed"];
   private onStatusChange?: (status: string) => void;
   private onError?: (error: Error | string) => void;
@@ -88,6 +88,10 @@ export class JanusStreamingClient {
 
   constructor(options: JanusClientOptions) {
     this.iceServers = [{ urls: "stun:stun.cloudflare.com:3478" }, ...(options.iceServers ?? [])];
+    this.setCallbacks(options);
+  }
+
+  setCallbacks(options: Omit<JanusClientOptions, "iceServers">) {
     this.onRemoteTrack = options.onRemoteTrack;
     this.onIceFailed = options.onIceFailed;
     this.onStatusChange = options.onStatusChange;

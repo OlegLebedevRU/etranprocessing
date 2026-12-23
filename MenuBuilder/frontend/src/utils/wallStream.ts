@@ -1,10 +1,10 @@
-import { JanusStreamingClient } from "../api/janusClient";
+import { JanusStreamingClient, type JanusClientOptions } from "../api/janusClient";
 import { prepareCameraPublisher } from "./cameraAdmission";
 import { CameraAttempt } from "./cameraAttempt";
 import { watchChanges } from "./portalChanges";
 import { getDeviceInventory, getJanusWsUrl, getVideoWatchSnapshot, keepaliveControlLease } from "../api/video";
 import { watchPortalView } from "./portalSocket";
-import { SessionLifecycleCoordinator, type StreamStateEvent } from "./sessionLifecycle";
+import { SessionLifecycleCoordinator, type SessionCallbacks, type StreamStateEvent } from "./sessionLifecycle";
 import { acquirePublisher, releaseOnPageHide, releasePublisher } from "./videoPublisher";
 import { videoErrorMessage } from "./videoErrors";
 
@@ -38,6 +38,13 @@ export function wallError(err: unknown, camera = false) {
   return camera ? "Проверьте подключение и настройки камеры" : "Не удалось подключиться к экрану";
 }
 
+type Notify = (phase: WallPhase, error?: string) => void;
+export interface RunningPlayer {
+  client: JanusStreamingClient;
+  coordinator: SessionLifecycleCoordinator;
+  media?: MediaStream;
+}
+
 export class WallStream {
   private lease?: string;
   private readonly attempt = new CameraAttempt(null);
@@ -53,7 +60,9 @@ export class WallStream {
   private phase: WallPhase = "queued";
   private ended = false;
   private retried = false;
-  private readonly client = new JanusStreamingClient({
+  private readonly client: JanusStreamingClient;
+  private readonly coordinator: SessionLifecycleCoordinator;
+  private readonly playerEvents: JanusClientOptions = {
     onRemoteTrack: stream => {
       if (this.ended) return;
       this.media = stream;
@@ -65,24 +74,49 @@ export class WallStream {
       if (this.retried) return this.fail("Не удалось восстановить видео");
       this.retried = true;
       clearTimeout(this.timer);
-      this.phase = "waiting";
-      this.notify("waiting", "Восстанавливаем соединение…");
+      this.report("waiting", "Восстанавливаем соединение…");
       this.timer = setTimeout(() => this.fail("Нет кадра после переподключения"), 20_000);
       void restart().catch(() => this.fail("Не удалось восстановить видео"));
     },
     onStatusChange: status => {
       if (status === "hangup" || status === "disconnected") this.fail("Соединение прервано");
     },
-  });
-  private readonly coordinator = new SessionLifecycleCoordinator({
+  };
+  private readonly sessionEvents: SessionCallbacks = {
     onKeepaliveRequest: keepaliveControlLease,
     onReleaseRequest: () => this.release(),
     onSessionTerminated: () => this.fail("Трансляция завершена"),
     onLeaseLost: () => this.fail("Истекло время подключения"),
-  });
+  };
 
   constructor(readonly device: number, readonly source: string,
-    private notify: (phase: WallPhase, error?: string) => void, private org?: number) {}
+    private notify: Notify, private org?: number, running?: RunningPlayer) {
+    this.client = running?.client ?? new JanusStreamingClient(this.playerEvents);
+    this.coordinator = running?.coordinator ?? new SessionLifecycleCoordinator(this.sessionEvents);
+    if (running) {
+      const session = this.coordinator.session;
+      if (!session?.streamInstanceId || session.publisherOwned === false || session.deviceId !== device)
+        throw new Error("Missing publisher session");
+      this.lease = session.leaseId;
+      this.media = running.media;
+      this.client.setCallbacks(this.playerEvents);
+      this.coordinator.setCallbacks(this.sessionEvents);
+      this.timer = setTimeout(() => this.fail("Нет кадра после переноса"), 20_000);
+      this.watch(session.streamInstanceId);
+    }
+  }
+
+  listen(notify: Notify) {
+    this.notify = notify;
+    notify(this.phase, this.error);
+  }
+
+  private error?: string;
+  private report(phase: WallPhase, error?: string) {
+    this.phase = phase;
+    this.error = error;
+    this.notify(phase, error);
+  }
 
   attach = (video: HTMLVideoElement | null) => {
     this.video = video;
@@ -94,8 +128,7 @@ export class WallStream {
 
   private update(phase: WallPhase) {
     if (this.ended || phase === this.phase) return;
-    this.phase = phase;
-    this.notify(phase);
+    this.report(phase);
   }
 
   private async open() {
@@ -120,8 +153,13 @@ export class WallStream {
     if (this.ended) return;
     if (!session.streamInstanceId) throw new Error("Missing stream epoch");
     this.coordinator.startSession(session);
+    this.watch(session.streamInstanceId);
+    await this.client.start(target);
+  }
+
+  private watch(epoch: string) {
     const accept = (event?: StreamStateEvent | null) => {
-      if (!this.ended && event?.stream_instance_id === session.streamInstanceId)
+      if (!this.ended && event?.stream_instance_id === epoch)
         this.coordinator.handleStreamStateEvent(event);
     };
     let reading = false, dirty = false;
@@ -137,18 +175,17 @@ export class WallStream {
     };
     this.unwatch = watchPortalView<Notice>({ channel: "watch", device: this.device }, notice => {
       if (notice.type === "invalidate" && notice.stream?.stream_instance_id) {
-        if (notice.stream.stream_instance_id !== session.streamInstanceId) return;
+        if (notice.stream.stream_instance_id !== epoch) return;
         accept(notice.stream);
       }
       if (!this.ended && (notice.type === "invalidate" || notice.kinds?.some(k => k === "stream" || k === "sync")))
         void refresh();
     }, refresh, () => this.fail("Доступ к трансляции прекращён"));
     this.update("waiting");
-    await this.client.start(target);
   }
 
   start = async () => {
-    if (this.ended || this.opening) return;
+    if (this.ended || this.opening || this.lease) return;
     this.update("connecting");
     const ready = new Promise<void>(resolve => { this.done = resolve; });
     const seconds = this.camera ? 120 : 45;
@@ -171,12 +208,12 @@ export class WallStream {
   }
 
   pageHide() {
-    if (this.lease && !this.releasing) releaseOnPageHide(this.device, this.lease);
+    if (this.lease) this.releasing ??= releaseOnPageHide(this.device, this.lease);
     this.fail("Просмотр приостановлен");
   }
 
   private fail(error: string) {
-    if (!this.ended) void this.close().then(() => this.notify("error", error));
+    if (!this.ended) void this.close().then(() => this.report("error", error));
   }
 
   close() {
@@ -184,7 +221,7 @@ export class WallStream {
       this.ended = true;
       this.attempt.cancel();
       this.done?.();
-      this.notify("closing");
+      this.report("closing");
       clearTimeout(this.timer);
       this.unwatch?.();
       if (this.video) this.video.srcObject = null;
