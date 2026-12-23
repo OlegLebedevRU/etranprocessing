@@ -231,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/api/captcha/challenge":
             try:
-                result = {"provider": self.relay.provider}
+                result: dict[str, object] = {"provider": self.relay.provider}
                 if self.relay.provider == "native":
                     result["challenge"] = native_captcha.challenge(self.relay.native_secret)
                 elif self.relay.provider not in {"smartcaptcha", "off"}:
