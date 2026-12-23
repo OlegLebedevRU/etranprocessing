@@ -1,3 +1,5 @@
+import { trackPcSession } from "./pcSessions";
+
 /**
  * Session Lifecycle and Generation Coordinator for MenuBuilder Video Surveillance.
  *
@@ -27,6 +29,7 @@ export interface SessionConfig {
   keepaliveIntervalMs?: number;
   firstRenewalMs?: number;
   publisherOwned?: boolean;
+  pcSession?: boolean;
   qualityWriterKey?: string;
 }
 
@@ -48,6 +51,7 @@ export interface StreamStateEvent {
 export class SessionLifecycleCoordinator {
   private generation = 0;
   private currentSession: SessionConfig | null = null;
+  private untrack?: () => void;
   private keepaliveTimer: ReturnType<typeof setTimeout> | null = null;
   private renewal: AbortController | null = null;
   private isTearingDown = false;
@@ -90,6 +94,12 @@ export class SessionLifecycleCoordinator {
     this.clearKeepaliveTimer();
     this.renewal?.abort();
     this.renewal = null;
+    this.untrack?.();
+    this.untrack = config.pcSession ? trackPcSession(() => {
+      if (epoch !== this.generation) return;
+      void this.stopSession("pilot_time");
+      this.callbacks.onSessionTerminated("Бесплатное время закончилось", { code: "pilot_time_exhausted" });
+    }) : undefined;
     this.currentSession = { ...config };
     this.isTearingDown = false;
     this.consecutiveFailures = 0;
@@ -119,6 +129,8 @@ export class SessionLifecycleCoordinator {
 
     const sessionToRelease = this.currentSession;
     this.currentSession = null;
+    this.untrack?.();
+    this.untrack = undefined;
 
     if (sessionToRelease) {
       try {

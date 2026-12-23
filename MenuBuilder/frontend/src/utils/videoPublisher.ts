@@ -28,6 +28,7 @@ export async function acquirePublisher(deviceId: number, source: string, cameraO
       return {
         response, target: janusTarget(response.media),
         session: {
+          pcSession: mode === "desktop",
           deviceId, leaseId: lease.lease_id, streamInstanceId: response.stream_instance_id,
           qualityWriterKey, ...renewalSchedule(lease.keepalive_sec, longLease ? channel : undefined, deviceId),
         },

@@ -52,6 +52,7 @@ export class WallStream {
   private done?: () => void;
   private phase: WallPhase = "queued";
   private ended = false;
+  private retried = false;
   private readonly client = new JanusStreamingClient({
     onRemoteTrack: stream => {
       if (this.ended) return;
@@ -59,6 +60,16 @@ export class WallStream {
       this.attach(this.video);
     },
     onError: () => this.fail("Ошибка медиасервера"),
+    onIceFailed: restart => {
+      if (this.ended) return;
+      if (this.retried) return this.fail("Не удалось восстановить видео");
+      this.retried = true;
+      clearTimeout(this.timer);
+      this.phase = "waiting";
+      this.notify("waiting", "Восстанавливаем соединение…");
+      this.timer = setTimeout(() => this.fail("Нет кадра после переподключения"), 20_000);
+      void restart().catch(() => this.fail("Не удалось восстановить видео"));
+    },
     onStatusChange: status => {
       if (status === "hangup" || status === "disconnected") this.fail("Соединение прервано");
     },

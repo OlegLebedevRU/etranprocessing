@@ -433,3 +433,7 @@ backend test05 зарегистрирован с `org_id=10000`, ролью вл
 - Video uses an Online-first Drawer and a single toolbar; the live badge requires fresh decoded browser frames. Native size remains unavailable during active input.
 - The user's release log confirms backend/frontend `5b4a880`, runtime image verification, health, HTTP static delivery and unchanged neighboring containers. Live Playwright reproduced stale Classic navigation and 500 on control/lease; `e9091fe` corrects both, with PostgreSQL locks scoped to terminals. Corrective deployment and live media/input E2E remain unconfirmed.
 - Corrective checks: 48 backend tests including schema compatibility, 70 frontend tests, TypeScript/Vite, Ruff/Pyright and mocked browser role scenarios passed. Shared models/schema/data are unchanged; no migrations are required. [Handoff](../tasks/active/2026-10-02-menubuilder-l4desk-ui.md).
+
+### Пилот L4Desk · 2026-12-23
+
+Только для организаций `site_mode=l4desk` действуют 10 мест на аккаунт и мягкий лимит 30 минут в сутки на пользователя. Продление бесплатно. Состояние подписки хранится отдельно от фактического допуска. Для изменений проверьте регистрацию, оба пути запуска видео и консоли, файлы и политику ProcessingBackend. [Локальные проверки и границы пилота](../tasks/completed/2026-12-23-l4desk-pilot.md).

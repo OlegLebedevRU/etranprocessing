@@ -1,0 +1,13 @@
+.pc-time {
+  display:inline-flex; align-items:center; gap:6px; white-space:nowrap;
+  font-size:13px; font-variant-numeric:tabular-nums; cursor:help;
+}
+.pc-renew {
+  position:fixed; z-index:3100; bottom:18px; right:18px; max-width:calc(100vw - 36px);
+  display:flex; flex-wrap:wrap; gap:12px 20px; align-items:center;
+  padding:15px 18px; background:#10293d; color:#e0eaf4; border:1px solid #426984;
+  border-radius:14px; box-shadow:0 8px 36px #00162738;
+  line-height:1.55; font-size:13px; font-variant-numeric:tabular-nums;
+}
+.pc-renew strong { color:#fff; font-size:15px; }
+.pc-renew [role=alert] { color:#ffcb97; }

@@ -198,7 +198,7 @@ function TerminalSubscriptionsPage() {
               t.allowed ? (t.state === "grace" ? "orange" : "green") : "default"
             }
           >
-            {labels[t.state]}
+            {summary?.pilot && t.allowed ? "Бесплатно" : labels[t.state]}
           </Tag>
           <Typography.Text type="secondary">{t.reason}</Typography.Text>
         </Space>
@@ -250,7 +250,14 @@ function TerminalSubscriptionsPage() {
   const urgent = summary.items.filter(
     (t) => t.state === "grace" || t.state === "expired",
   );
-  const subscriptionContent = (
+  const subscriptionContent = summary.pilot ? (
+    <Space orientation="vertical" style={{ width: "100%" }} size="large">
+      <Alert type="info" title="До 10 ПК бесплатно"
+        description="30 минут в сутки на аккаунт. Когда время закончится, нажмите «Продлить». Списаний нет. История платежей и оплаченные сроки сохранены." />
+      <Table rowKey="terminal_id" columns={columns.slice(0, 3)} dataSource={summary.items}
+        locale={{ emptyText: "Подключите первый ПК" }} />
+    </Space>
+  ) : (
     <Space orientation="vertical" style={{ width: "100%" }} size="large">
       <Alert
         type={summary.payments_enabled ? "info" : "warning"}
@@ -447,13 +454,13 @@ function TerminalSubscriptionsPage() {
   );
   return (
     <Space orientation="vertical" style={{ width: "100%" }} size="large">
-      <Typography.Title level={2}>Подписки</Typography.Title>
+      <Typography.Title level={2}>{summary.pilot ? "Доступ L4Desk" : "Подписки"}</Typography.Title>
       <Button onClick={() => void load()}>Обновить</Button>
       <Tabs
         items={[
           {
             key: "subscriptions",
-            label: "Подписки",
+            label: summary.pilot ? "Компьютеры" : "Подписки",
             children: subscriptionContent,
           },
           { key: "history", label: "Платежи", children: historyContent },

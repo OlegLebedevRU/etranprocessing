@@ -37,7 +37,11 @@ async def test_complete_transport_matrix_matches_shared_decision(monkeypatch):
         db = AsyncMock()
         db.get.return_value = SimpleNamespace(timezone="UTC")
         db.scalar.side_effect = [
-            SimpleNamespace(user_disabled_at=None, deleted_at=at if deleted else None, paid_until=paid),
+            SimpleNamespace(
+                user_disabled_at=None,
+                deleted_at=at if deleted else None,
+                paid_until=paid,
+            ),
             773 if free else 774,
             None,
         ]
@@ -75,3 +79,30 @@ async def test_explicit_enrollment_without_profile_is_denied(monkeypatch):
     assert not await subscription_allowance(
         db, Terminal(org_id=1, l4desk_subscription_enabled=True)
     )
+
+
+@pytest.mark.anyio
+async def test_pilot_only_waives_payment_for_enrolled_l4desk(monkeypatch):
+    monkeypatch.setattr(settings, "product_scope_split_enabled", True)
+    monkeypatch.setattr(settings, "l4desk_pilot_enabled", True)
+    monkeypatch.setattr(settings, "yookassa_enabled", False)
+    terminal = Terminal(
+        id=11, org_id=4, is_active=True, l4desk_subscription_enabled=True
+    )
+    status = SimpleNamespace(user_disabled_at=None, deleted_at=None, paid_until=None)
+    db = AsyncMock()
+    db.get.return_value = SimpleNamespace(site_mode="l4desk")
+    db.scalar.return_value = status
+    assert await subscription_allowance(db, terminal)
+    terminal.is_active = False
+    assert not await subscription_allowance(db, terminal)
+    terminal.is_active = True
+    status.user_disabled_at = datetime.now(UTC)
+    assert not await subscription_allowance(db, terminal)
+    status.user_disabled_at = None
+    status.deleted_at = datetime.now(UTC)
+    assert not await subscription_allowance(db, terminal)
+    status.deleted_at = None
+    db.get.return_value.site_mode = "classic"
+    db.scalar.side_effect = [status, 12]
+    assert not await subscription_allowance(db, terminal)

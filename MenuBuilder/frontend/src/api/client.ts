@@ -1,4 +1,5 @@
 import axios from "axios";
+import { refreshPcTime } from "../utils/pcSessions";
 import { notifySessionEvent, scheduleRefresh } from "./session";
 
 const authTransport =
@@ -45,6 +46,7 @@ const processQueue = (error: unknown, token: string | null = null) => {
 client.interceptors.response.use(
   (res) => res,
   async (err) => {
+    if (err.response?.data?.detail?.code === "pilot_time_exhausted") refreshPcTime();
     const originalRequest = err.config;
 
     if (

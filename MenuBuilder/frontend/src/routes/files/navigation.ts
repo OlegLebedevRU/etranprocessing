@@ -1,3 +1,10 @@
+const units = ["Б", "КиБ", "МиБ", "ГиБ", "ТиБ"];
+const amount = new Intl.NumberFormat("ru", { maximumFractionDigits: 1 });
+export function formatFileSize(bytes: number) {
+  const i = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log2(bytes) / 10)));
+  return amount.format(bytes / 1024 ** i) + " " + units[i];
+}
+
 /** Windows paths are checked again by the server and the agent. UI bounds prevent accidental parent escape. */
 export function fmJoin(parent: string, name: string): string {
   return `${parent.replace(/\\+$/, "")}\\${name}`;

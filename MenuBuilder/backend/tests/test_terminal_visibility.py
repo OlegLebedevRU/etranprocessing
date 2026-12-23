@@ -182,7 +182,16 @@ async def test_l4desk_list_keeps_unenrolled_devices_and_filters_before_paginatio
         repo = MagicMock()
         repo.get_earliest_active_terminal_id = AsyncMock(return_value=None)
         monkeypatch.setattr(router, "L4DeskRepository", lambda db: repo)
-        db = SimpleNamespace(execute=execute, scalars=scalars)
+
+        async def scalar(stmt):
+            return conn.scalar(stmt)
+
+        db = SimpleNamespace(
+            execute=execute,
+            scalars=scalars,
+            scalar=scalar,
+            get=AsyncMock(return_value=SimpleNamespace(site_mode="l4desk")),
+        )
         if status_filter == "online" and provider != "complete":
             expected = [773] if provider == "partial" else []
         for page, identifier in enumerate(expected or [None], 1):
@@ -201,6 +210,7 @@ async def test_l4desk_list_keeps_unenrolled_devices_and_filters_before_paginatio
                 l4desk=True,
                 status_filter=status_filter,
             )
+            assert result.can_create is True
             assert result.total_count == len(expected)
             assert [item.device_id for item in result.items] == (
                 [] if identifier is None else [identifier]

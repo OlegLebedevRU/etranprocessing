@@ -23,6 +23,7 @@ import { logout } from "../api/auth";
 import { notifySessionEvent } from "../api/session";
 import { useSession } from "../session/SessionContext";
 import { OrgSwitcher } from "../components/OrgSwitcher";
+import { PilotTime } from "../components/PilotTime";
 import { isProfileAllowed, useNavigationProfile } from "../utils/navigationProfile";
 import {
   PERMISSION_BILLING_VIEW,
@@ -297,6 +298,8 @@ function AppLayoutBody() {
               gap: isXs ? 6 : 12,
             }}
           >
+            {!isCameraRoute && currentUser?.l4desk_pilot && navProfile === "l4desk" &&
+              <PilotTime key={`${currentUser.user_id}:${currentUser.org_id}:${currentUser.session_id}`} />}
             {/* Profile switcher for admins / testing smoke */}
             {canSwitchProfile && (isSuperuser || currentUser?.role_id === 1 || currentUser?.role_id === 2 || currentUser?.role_id === 3 || currentUser?.role_id === 4 || currentUser?.role_id === 5) && (
               <Tooltip title={`Переключить профиль навигации (активен: ${navProfile === "l4desk" ? "L4Desk" : "Platerra"})`}>

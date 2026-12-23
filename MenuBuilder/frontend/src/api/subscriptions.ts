@@ -22,6 +22,7 @@ export interface Subscription {
   action: string | null;
 }
 export interface SubscriptionSummary {
+  pilot?: boolean;
   payments_enabled: boolean;
   month_price_kopecks: number;
   can_create: boolean;

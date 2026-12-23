@@ -27,7 +27,12 @@ from app.security.permissions import (
 )
 from app.services.cert_billing import mask_pin
 from app.services.email_service import send_email_with_logging
-from app.services.subscriptions import TerminalSubscription, list_subscriptions
+from app.services.subscriptions import (
+    TerminalSubscription,
+    can_create_terminal,
+    list_subscriptions,
+    pilot_enabled,
+)
 from app.services.terminal_onboarding_service import (
     IssueCertificatePinResponse,
     TerminalOnboardingService,
@@ -772,8 +777,11 @@ async def list_terminals_settings(
         # not whether a device remains visible in this screen.
         subscriptions = await list_subscriptions(db, effective_org_id)
         finance = {item.terminal_id: item for item in subscriptions}
-        can_create = len(subscriptions) < 3 or any(
-            item.state == "active" and not item.is_free for item in subscriptions
+        can_create = await can_create_terminal(
+            db,
+            effective_org_id,
+            await pilot_enabled(db, effective_org_id),
+            subscriptions,
         )
         disabled_ids = {
             item.terminal_id for item in subscriptions if item.user_disabled

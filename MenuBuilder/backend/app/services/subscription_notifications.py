@@ -15,6 +15,7 @@ from app.services.subscriptions import (
     TerminalSubscription,
     list_subscriptions,
     lock_tenant,
+    pilot_enabled,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ async def notify_tenant(db: AsyncSession, tenant_id: int, client=None) -> None:
     if (
         not settings.is_yookassa_enabled
         or not settings.l4desk_email_notifications_enabled
+        or await pilot_enabled(db, tenant_id)
     ):
         return
     now = datetime.now(UTC)

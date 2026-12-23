@@ -76,7 +76,7 @@ export class ConsoleSession {
   private setPhase(phase: Phase) { this.phase = phase; this.changed(); }
   clear() { this.buffer.clear(); this.profile.dropped = false; this.changed(); }
 
-  async connect() {
+  async connect(journal = false) {
     if (this.phase !== "offline" || !this.device || !this.sn || !this.session) return;
     const gen = ++this.generation;
     this.problem = "";
@@ -84,7 +84,7 @@ export class ConsoleSession {
     this.setPhase("connecting");
     const start = performance.now();
     try {
-      const lease = await acquireControlLease(this.device, "console", undefined, this.session);
+      const lease = await acquireControlLease(this.device, "console", undefined, this.session, undefined, journal);
       if (gen !== this.generation) {
         await releaseControlLease(this.device, lease.lease_id);
         return;
@@ -92,6 +92,7 @@ export class ConsoleSession {
       this.lease = lease.lease_id;
       this.profile.leaseMs = elapsed(start);
       this.lifecycle.startSession({
+        pcSession: !journal,
         deviceId: this.device, leaseId: lease.lease_id, streamInstanceId: lease.lease_id,
         keepaliveIntervalMs: Math.max(1000, (lease.keepalive_sec || 10) * 1000),
       });
@@ -116,7 +117,9 @@ export class ConsoleSession {
     } catch (error) {
       if (gen !== this.generation) return;
       const status = (error as {response?: {status?: number}})?.response?.status;
-      await this.disconnect(status === 409 ? "Консоль занята. Завершите предыдущую сессию." :
+      const code = (error as {response?: {data?: {detail?: {code?: string}}}})?.response?.data?.detail?.code;
+      await this.disconnect(code === "pilot_time_exhausted" ? "Нажмите «Продлить», чтобы продолжить бесплатно." :
+        status === 409 ? "Консоль занята. Завершите предыдущую сессию." :
         status === 403 ? "Нет доступа к консоли этого терминала" : "Не удалось подключиться к консоли");
     }
   }

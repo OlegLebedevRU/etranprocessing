@@ -54,6 +54,7 @@ export const fmReason: Record<string,string> = {
 export function fmError(error: unknown): string {
   const detail = (error as { response?: { data?: { detail?: { code?: string; scope?: string } } } })?.response?.data?.detail;
   if (detail?.code === "fm_start_failed") return "Не удалось начать сеанс FM. Команды работы с файлами не выполнялись. Дождитесь освобождения терминала и повторите.";
+  if (detail?.code === "pilot_time_exhausted") return "Нажмите «Продлить», чтобы продолжить бесплатно.";
   if (detail?.code === "lease_taken") return detail.scope === "files" ? "Терминал занят файловым менеджером или ожидает безопасного завершения предыдущего сеанса." : `Терминал занят: ${detail.scope === "console" ? "консоль" : "видео или удалённое управление"}. Завершите другой сеанс.`;
   if (detail?.code === "fm_commit_outcome_unknown" || detail?.code === "fm_transfer_busy_or_commit_unknown") return "Результат записи пока неизвестен. Проверьте файл после восстановления связи.";
   const code = detail?.code || (error instanceof Error ? error.message : "");

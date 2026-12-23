@@ -1,6 +1,7 @@
 import { onChange, watchChanges } from "../../utils/portalChanges";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Button, Modal, Space, Spin, Typography } from "antd";
+import { Alert, Button, Modal } from "antd";
+import { TransferProgress, type Transfer } from "./TransferProgress";
 import { CloseOutlined, FolderOpenOutlined, FullscreenExitOutlined, FullscreenOutlined, HddOutlined, HomeOutlined, LoadingOutlined } from "@ant-design/icons";
 import { TerminalPanel, useTerminalPanel, type Directory } from "../devices/TerminalPanel";
 import { FileBrowser } from "./FileBrowser";
@@ -11,13 +12,12 @@ import { loadDeviceDirectory } from "../../api/deviceDirectory";
 import { fmApi, fmError, fmRetryAfter, fmReason, fmStorage, MAX_FM_BYTES, type FmEntry, type FmReadiness } from "../../api/fileManager";
 import { fmWithinRoot } from "./navigation";
 import { chooseDownloadTarget, saveVerifiedDownload } from "./saveDownload";
+import { trackPcSession } from "../../utils/pcSessions";
 import "./files.css";
 
-const { Text } = Typography;
 type Active = { device: number; lease: string; abort: AbortController; operation?: string; expiresAt: number };
-type Transfer = { name: string; phase: string; closing: boolean; result?: string };
 
-function digest(file: Blob, signal: AbortSignal): Promise<string> {
+function digest(file: Blob, signal: AbortSignal, progress: (bytes: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./hash.worker.ts", import.meta.url), { type: "module" });
     const cleanup = () => { worker.terminate(); signal.removeEventListener("abort", abort); };
@@ -25,8 +25,12 @@ function digest(file: Blob, signal: AbortSignal): Promise<string> {
     if (signal.aborted) { abort(); return; }
     signal.addEventListener("abort", abort, { once: true });
     worker.onerror = () => { cleanup(); reject(new Error("Checksum failed")); };
-    worker.onmessage = ({ data }: MessageEvent<{ sha256?: string }>) => {
-      cleanup(); if (data.sha256) resolve(data.sha256); else reject(new Error("Checksum failed"));
+    worker.onmessage = ({ data }: MessageEvent<{ sha256?: string; bytes?: number }>) => {
+      if (data.bytes !== undefined) { progress(data.bytes); return; }
+      cleanup();
+      if (!data.sha256) { reject(new Error("Checksum failed")); return; }
+      progress(file.size);
+      resolve(data.sha256);
     };
     worker.postMessage({ file });
   });
@@ -199,6 +203,10 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
 
   useEffect(() => {
     if (!connected) return;
+    const untrack = trackPcSession(() => {
+      // A transfer already in progress may finish before the next check.
+      if (!transferRef.current) void close("Бесплатное время закончилось");
+    });
     let running = false;
     const timer = setInterval(async () => {
       const active = current.current;
@@ -216,7 +224,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
         }
       } finally { running = false; }
     }, 15000);
-    return () => clearInterval(timer);
+    return () => { untrack(); clearInterval(timer); };
   }, [connected, close]); // Active identity fences every asynchronous callback.
 
   const list = async (active: Active, target: string, pageOffset = 0) => {
@@ -292,10 +300,23 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
     if (!active || locked.current || transferRef.current) return;
     if (file && file.size > MAX_FM_BYTES) { setError("Размер файла превышает 64 МиБ."); return; }
     transferRef.current = true; setPending(true); setError(""); setNotice("");
-    setTransfer({ name: file?.name || target.split("\\").pop() || target, phase: "Подготовка и проверка файла…", closing: false });
-    const step = (value: string) => { if (current.current === active) setTransfer(old => old && { ...old, phase: value }); };
+    const name = file?.name || target.split("\\").pop() || "download";
+    setTransfer({ name, kind, step: 1, total: file?.size, closing: false,
+      phase: file ? "Подготовка файла…" : "Выбор папки для сохранения…" });
+    const update = (patch: Partial<Transfer>) => {
+      if (current.current === active) setTransfer(old => old && !old.closing && !old.result ? { ...old, ...patch } : old);
+    };
+    const step = (step: Transfer["step"], phase: string, total?: number) => {
+      update({ step, phase, bytes: total === undefined ? undefined : 0, ...(total === undefined ? {} : { total }) });
+      let next = 0;
+      return (bytes: number) => {
+        const now = performance.now();
+        if (now < next && bytes !== total) return;
+        next = now + 150;
+        update({ bytes });
+      };
+    };
     try {
-      const name = target.split("\\").pop() || "download";
       const destination = kind === "download" ? await chooseDownloadTarget(name) : undefined;
       if (current.current !== active) return;
       active.abort.signal.throwIfAborted();
@@ -305,14 +326,20 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
       }
       const signal = AbortSignal.any([active.abort.signal, AbortSignal.timeout(90000)]);
       const api = fmApi(active.device, view, signal);
+      if (kind === "download") step(1, "Терминал готовит и отправляет файл…");
       const operation = await api.create(active.lease, kind, target); active.operation = operation.id;
       if (kind === "upload" && file) {
-        const sha = await digest(file, signal); const grant = await api.manifest(operation.id, file.size, sha);
-        step("Загрузка в хранилище…"); await fmStorage(grant, signal, file); await api.sourceComplete(operation.id);
-        step("Терминал получает, проверяет и записывает файл…"); await wait(api, operation.id, signal, "completed");
+        const sha = await digest(file, signal, step(1, "Проверяем файл перед отправкой…", file.size));
+        const grant = await api.manifest(operation.id, file.size, sha);
+        step(2, "Отправляем файл в хранилище…");
+        await fmStorage(grant, signal, file);
+        step(3, "Проверяем загрузку в хранилище…");
+        await api.sourceComplete(operation.id);
+        step(3, "Терминал получает, проверяет и записывает файл…");
+        await wait(api, operation.id, signal, "completed");
         active.operation = undefined;
         if (current.current !== active) return;
-        step("Файл записан. Обновляем каталог…");
+        step(4, "Файл записан. Обновляем каталог…");
         try { await list(active, path, offset); setSelectedFile(file.name); }
         catch {
           if (current.current !== active) return;
@@ -325,7 +352,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
         }
       } else {
         const source = await wait(api, operation.id, signal, "verifying"); const grant = await api.download(operation.id);
-        step("Получение и проверка файла…");
+        const progress = step(2, "Скачиваем файл…", source.size_bytes);
         const response = await fmStorage(grant, signal); const reader = response.body?.getReader();
         if (!reader) throw new Error("fm_integrity_failed");
         const chunks: Uint8Array<ArrayBuffer>[] = []; let size = 0;
@@ -333,14 +360,16 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
           const { done, value } = await reader.read(); if (done) break;
           size += value.byteLength;
           if (size > MAX_FM_BYTES || size > (source.size_bytes ?? 0)) { await reader.cancel(); throw new Error("fm_integrity_failed"); }
+          progress(size);
           chunks.push(value.buffer instanceof ArrayBuffer ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : value.slice());
         }
-        const blob = new Blob(chunks); const sha = await digest(blob, signal);
+        const blob = new Blob(chunks);
+        const sha = await digest(blob, signal, step(3, "Проверяем целостность файла…", size));
         if (size !== source.size_bytes || sha !== source.sha256) throw new Error("fm_integrity_failed");
         await api.received(operation.id, size, sha);
         if (current.current !== active) return;
         active.operation = undefined;
-        step("Сохранение проверенного файла…");
+        step(4, "Сохраняем проверенный файл…");
         try { await saveVerifiedDownload(blob, name, destination, signal); }
         catch {
           if (current.current === active) setTransfer(old => old && { ...old, result: "Файл получен и проверен, но сохранить его не удалось. Проверьте доступ к выбранной папке и свободное место; затем повторите скачивание." });
@@ -428,9 +457,7 @@ function TenantFiles({ org, target }: { org: number; target?: number }) {
     </div>
     <Modal open={!!transfer} title={transfer?.name} closable={false} keyboard={false} maskClosable={false}
       footer={transfer?.result ? <Button type="primary" onClick={() => { setTransfer(undefined); transferRef.current = false; }}>Понятно</Button> : <Button danger disabled={transfer?.closing} onClick={() => void cancelTransfer()}>Отменить операцию</Button>}>
-      <Space orientation="vertical">{!transfer?.result && <Spin />}<Text>{transfer?.phase}</Text>
-        {transfer?.result ? <Alert type="warning" title={transfer.result} /> : <Text type="secondary">Навигация недоступна до завершения передачи и проверки результата.</Text>}
-      </Space>
+      {transfer && (transfer.result ? <Alert type="warning" title={transfer.result} /> : <TransferProgress transfer={transfer} />)}
     </Modal>
   </>;
 }

@@ -61,6 +61,7 @@ class UserInfo(BaseModel):
     is_impersonated: bool = False
     org_name: str | None = None
     site_mode: str = "both"
+    l4desk_pilot: bool = False
     default_site: str | None = None
     classic_licenses_enabled: bool = True
     l4desk_licenses_enabled: bool = True
@@ -624,6 +625,7 @@ async def me(user: dict = Depends(get_current_user)):
         is_impersonated=bool(user.get("is_impersonated", False)),
         org_name=org_name,
         site_mode=site_mode,
+        l4desk_pilot=settings.l4desk_pilot_enabled and site_mode == "l4desk",
         default_site=default_site,
         classic_licenses_enabled=classic_licenses_enabled,
         l4desk_licenses_enabled=l4desk_licenses_enabled,

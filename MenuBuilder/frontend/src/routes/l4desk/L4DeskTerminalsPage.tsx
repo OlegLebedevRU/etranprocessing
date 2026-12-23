@@ -200,7 +200,7 @@ export default function L4DeskTerminalsPage() {
     </Space>;
   };
   const activation = (r: TerminalSettingsItem) => <Space orientation="vertical" size={2}>
-    {r.subscription ? <Tooltip title={r.subscription.reason}><Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate("/licenses")}>{subscriptionLabels[r.subscription.state]}</Button></Tooltip> : <Text type="secondary">Подписка неизвестна</Text>}
+    {r.subscription ? <Tooltip title={r.subscription.reason}><Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate("/licenses")}>{user?.l4desk_pilot && r.subscription.allowed ? "Бесплатно" : subscriptionLabels[r.subscription.state]}</Button></Tooltip> : <Text type="secondary">Подписка неизвестна</Text>}
     <Tooltip title={r.inventory_published_at ? `${Date.now() - Date.parse(r.inventory_published_at) > 86400_000 ? "Сведения старше суток. " : ""}Опубликовано терминалом: ${new Date(r.inventory_published_at).toLocaleString("ru-RU")}. Последняя подтверждённая версия.` : "Установленная версия ещё не подтверждена"}>
       <Text type="secondary">L4 Tools: {r.suite_version || "—"}</Text>
     </Tooltip>
@@ -217,7 +217,7 @@ export default function L4DeskTerminalsPage() {
         ...(canRenewCertificate || canChangeTerminals ? [{ key: "certificate", label: "Сертификат и PIN", icon: <SafetyCertificateOutlined />, onClick: () => setRenewalTerminal(r) }] : []),
         ...(canChangeActivity && canRetry(r) ? [{ key: "retry", label: "Повторить подключение", icon: <SyncOutlined />, disabled: retryingId !== null, onClick: () => void handleRetry(r) }] : []),
         ...(canChangeActivity ? [{ type: "divider" as const }, { key: "activity", label: r.user_disabled ? "Включить терминал" : "Отключить терминал", icon: <PoweroffOutlined />, danger: !r.user_disabled, disabled: activityPending !== null || !r.is_active,
-          onClick: () => { Modal.confirm({ title: `${r.user_disabled ? "Включить" : "Отключить"} терминал ${r.device_id}?`, content: r.user_disabled ? "Будущие использования снова будут разрешены при действующей подписке." : "Будущие использования, включая MQTT, RTP и файловый менеджер, будут запрещены после применения политики. Текущие соединения завершаются естественно. Оплаченный срок сохраняется.", okText: r.user_disabled ? "Включить" : "Отключить", cancelText: "Отмена", onOk: () => handleActivity(r) }); } }] : []),
+          onClick: () => { Modal.confirm({ title: `${r.user_disabled ? "Включить" : "Отключить"} терминал ${r.device_id}?`, content: r.user_disabled ? "Доступ возобновится, если нет других ограничений." : "Будущие использования, включая MQTT, RTP и файловый менеджер, будут запрещены после применения политики. Текущие соединения завершаются естественно. Оплаченный срок сохраняется.", okText: r.user_disabled ? "Включить" : "Отключить", cancelText: "Отмена", onOk: () => handleActivity(r) }); } }] : []),
       ] }}><Button aria-label={`Другие действия ${r.device_id}`} icon={<MoreOutlined />} /></Dropdown>
     </Space>;
   };
@@ -265,7 +265,10 @@ export default function L4DeskTerminalsPage() {
           </Space>
         </div>
       </Card>
-      {!canCreate && !loading && <Alert style={{marginBottom: 16}} type="info" title="Созданы три терминала" description="Для добавления следующих нужна активная подписка дополнительного терминала." action={<Button onClick={() => navigate("/licenses")}>Открыть подписки</Button>} />}
+      {user?.l4desk_pilot && <Alert style={{marginBottom: 16}} type="info"
+        title={canCreate ? "Можно подключить до 10 ПК бесплатно" : "Достигнут лимит в 10 ПК"}
+        description={canCreate ? "30 минут в сутки на экраны, консоль и файлы вместе. Продление бесплатно." : "Удалите ненужный ПК, чтобы освободить место. Отключённые ПК остаются в списке."} />}
+      {!user?.l4desk_pilot && !canCreate && !loading && <Alert style={{marginBottom: 16}} type="info" title="Созданы три терминала" description="Для добавления следующих нужна активная подписка дополнительного терминала." action={<Button onClick={() => navigate("/licenses")}>Открыть подписки</Button>} />}
 
       <Card size="small" style={{ marginBottom: 16 }}>
         <Segmented<TerminalFilter>

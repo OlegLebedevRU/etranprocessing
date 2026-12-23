@@ -1,4 +1,17 @@
 .fm {container-type:inline-size}
+.fm-progress {display:grid;gap:12px;font-variant-numeric:tabular-nums;margin:16px 0}
+.fm-progress > div {display:flex;justify-content:space-between;align-items:center;gap:8px}
+.fm-progress .fm-segments {gap:4px}
+.fm-segments > * {flex:1;min-width:0;height:7px;border:0;border-radius:4px;overflow:hidden;background:rgba(127,140,152,.22)}
+.fm-segments [data-done=true] {background:#19ac89}
+.fm-segments progress::-webkit-progress-value {background:#19ac89}
+.fm-segments progress {accent-color:#19ac89}
+.fm-segments progress::-webkit-progress-bar {background:transparent}
+.fm-segments progress:indeterminate {background:linear-gradient(100deg,#119273 15%,#71e6cc 48%,#119273 81%);background-size:230% 100%}
+@media (prefers-reduced-motion:no-preference) {
+  .fm-segments progress:indeterminate {animation:fm-wait 1.65s linear infinite}
+}
+@keyframes fm-wait {from {background-position:100%} to {background-position:0}}
 .fm[data-full=true] {position:fixed;inset:0;z-index:990;height:100dvh;border-radius:0}
 .fm .cp-body section {container-type:inline-size;overflow:hidden}
 .fm-head .cp-state {font-size:12px;color:var(--green)}

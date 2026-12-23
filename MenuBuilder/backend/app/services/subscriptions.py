@@ -15,6 +15,16 @@ from app.models import Org, Terminal
 from app.models_l4desk import L4DeskAuditEvent, L4DeskTenantProfile, L4DeskTerminal
 from app.services.resource_time import resolve_timezone
 
+PILOT_DEVICE_LIMIT = 10
+
+
+async def pilot_enabled(db: AsyncSession, tenant_id: int) -> bool:
+    # Explicit product ownership only. A technical profile can also exist in Classic.
+    return (
+        settings.l4desk_pilot_enabled
+        and getattr(await db.get(Org, tenant_id), "site_mode", None) == "l4desk"
+    )
+
 
 class TerminalSubscription(BaseModel):
     terminal_id: int
@@ -60,6 +70,7 @@ def subscription_status(
     enabled: bool,
     now: datetime | None = None,
     terms: dict | None = None,
+    pilot: bool = False,
 ) -> TerminalSubscription:
     at = now or datetime.now(UTC)
     paid = terminal.paid_until
@@ -99,6 +110,10 @@ def subscription_status(
     }[state]
     user_disabled = terminal.user_disabled_at is not None
     allowed = subscription_allowed(state) and not user_disabled
+    if pilot and state not in ("admin_disabled", "deleted"):
+        allowed = not user_disabled
+        reason = "Пилот L4Desk · подключение бесплатно"
+        action = None
     if user_disabled:
         reason = "Отключён от L4Desk. Новые использования запрещены; оплаченный срок продолжает истекать."
     return TerminalSubscription(
@@ -173,6 +188,7 @@ async def list_subscriptions(
         )
     rows = (await db.execute(stmt)).all()
     terms = await subscription_terms(db, tenant_id)
+    pilot = await pilot_enabled(db, tenant_id)
     return [
         subscription_status(
             t,
@@ -181,6 +197,7 @@ async def list_subscriptions(
             timezone=profile.timezone,
             enabled=settings.is_yookassa_enabled,
             terms=terms.get(t.terminal_id),
+            pilot=pilot,
         )
         for t, r in rows
     ]
@@ -214,6 +231,7 @@ async def check_terminal(
         free_id=free_id,
         timezone=profile.timezone,
         enabled=settings.is_yookassa_enabled,
+        pilot=await pilot_enabled(db, tenant_id),
         terms=(await subscription_terms(db, tenant_id, terminal.terminal_id)).get(
             terminal.terminal_id
         ),
@@ -279,24 +297,49 @@ def record_terms(
     return details
 
 
+async def can_create_terminal(
+    db: AsyncSession,
+    tenant_id: int,
+    pilot: bool,
+    items: list[TerminalSubscription] | None = None,
+) -> bool:
+    if pilot:
+        # Count pending registrations too, even before a subscription row exists.
+        deleted = (
+            select(L4DeskTerminal.terminal_id)
+            .where(
+                L4DeskTerminal.terminal_id == Terminal.id,
+                L4DeskTerminal.tenant_id == tenant_id,
+                L4DeskTerminal.deleted_at.is_not(None),
+            )
+            .exists()
+        )
+        stmt = select(Terminal.id).where(Terminal.org_id == tenant_id, ~deleted)
+        if settings.product_scope_split_enabled:
+            stmt = stmt.where(Terminal.l4desk_subscription_enabled.is_(True))
+        return await db.scalar(stmt.offset(PILOT_DEVICE_LIMIT - 1).limit(1)) is None
+    if items is None:
+        items = await list_subscriptions(db, tenant_id)
+    return len(items) < 3 or any(t.state == "active" and not t.is_free for t in items)
+
+
 async def check_creation_limit(db: AsyncSession, tenant_id: int) -> None:
     if settings.product_scope_split_enabled:
         from app.services.product_scope import tenant_product
 
         if await tenant_product(db, tenant_id) == "classic":
             return
-    profile = await db.get(L4DeskTenantProfile, tenant_id)
-    if profile is None:
+    pilot = await pilot_enabled(db, tenant_id)
+    if not pilot and await db.get(L4DeskTenantProfile, tenant_id) is None:
         return
     await lock_tenant(db, tenant_id)
-    statuses = await list_subscriptions(db, tenant_id)
-    if len(statuses) >= 3 and not any(
-        t.state == "active" and not t.is_free for t in statuses
-    ):
+    if not await can_create_terminal(db, tenant_id, pilot):
         raise HTTPException(
             409,
             detail={
-                "code": "terminal_limit_reached",
-                "message": "Без активной подписки можно создать три терминала: один бесплатный и два для подготовки.",
+                "code": "pilot_device_limit" if pilot else "terminal_limit_reached",
+                "message": f"В пилоте можно подключить до {PILOT_DEVICE_LIMIT} ПК. Удалите ненужный ПК, чтобы освободить место."
+                if pilot
+                else "Без активной подписки можно создать три терминала: один бесплатный и два для подготовки.",
             },
         )

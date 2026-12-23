@@ -17,6 +17,7 @@ from app.database import get_db
 from app.routers.video import _verify_device_access
 from app.security.permissions import require_permission
 from app.services.iot_client import iot_client
+from app.services.pilot_time import require_pc_time
 from app.services.service_http import service_client
 
 logger = logging.getLogger(__name__)
@@ -206,6 +207,7 @@ async def start(
 ):
     terminal = await _verify_device_access(device_id, user, db, require_active=True)
     headers = actor(user, terminal.org_id, x_fm_view_id)
+    await require_pc_time(db, user, terminal)
     # Release the portal transaction before waiting for remote systems.
     await db.rollback()
     if body.readiness_probe_id is not None:
