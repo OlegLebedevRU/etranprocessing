@@ -287,6 +287,10 @@ async def create_terminal(
             detail=f"Organization {body.org_id} does not exist",
         )
 
+    if settings.l4desk_pilot_enabled and org.site_mode == "l4desk":
+        from app.services.subscriptions import check_creation_limit
+
+        await check_creation_limit(db, body.org_id)
     terminal = await create_terminal_business_record(
         db,
         org_id=body.org_id,

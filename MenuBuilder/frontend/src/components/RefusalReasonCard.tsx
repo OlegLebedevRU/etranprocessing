@@ -33,6 +33,9 @@ export interface RefusalReasonInfo {
 export function classifyRefusalReason(code?: string, rawMessage?: string): RefusalReasonInfo {
   const c = (code || "").toLowerCase();
   const m = (rawMessage || "").toLowerCase();
+  if (c === "pilot_device_limit") {
+    return { type: "unknown", title: "Уже подключено 10 ПК", description: "Удалите ненужный ПК, чтобы освободить место.", badge: "Лимит ПК", color: "warning" };
+  }
   const videoMessage = videoErrorMessage(c);
   if (videoMessage) {
     return {

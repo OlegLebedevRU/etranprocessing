@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     identity_change_iot_url: str = ""
     identity_change_iot_key: str = ""
     product_scope_split_enabled: bool = False
+    l4desk_pilot_enabled: bool = True
     cors_origins: list[str] = []
     file_manager_service_key: str = ""
     file_manager_iot_url: str = ""

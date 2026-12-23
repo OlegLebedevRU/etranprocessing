@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     file_manager_service_key: str = ""
     database_url: str = ""
     product_scope_split_enabled: bool = False
+    l4desk_pilot_enabled: bool = True
     smartcaptcha_enabled: bool = True
     smartcaptcha_site_key: str = ""
     smartcaptcha_secret_key: str = ""

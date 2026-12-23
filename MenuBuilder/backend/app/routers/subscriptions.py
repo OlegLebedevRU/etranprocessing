@@ -19,6 +19,7 @@ from app.models_l4desk import (
     L4DeskAuditEvent,
     L4DeskTerminal,
 )
+from app.services.pilot_time import Allowance, allowance
 from app.services.product_scope import authorize_subscription_ui
 from app.services.subscription_payments import (
     SubscriptionItem,
@@ -30,14 +31,36 @@ from app.services.subscription_payments import (
     sync_order,
 )
 from app.services.subscriptions import (
+    can_create_terminal,
     list_subscriptions,
     lock_tenant,
+    pilot_enabled,
     record_terms,
     subscription_context,
 )
 from app.services.yookassa import YooKassaError, is_ip_trusted
 
 router = APIRouter(tags=["subscriptions"])
+
+
+class ExtendTime(BaseModel):
+    period: str = Field(min_length=10, max_length=64)
+
+
+@router.get("/subscriptions/time")
+async def pilot_time(
+    user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> Allowance:
+    return await allowance(db, user)
+
+
+@router.post("/subscriptions/time/extend")
+async def extend_time(
+    body: ExtendTime,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Allowance:
+    return await allowance(db, user, renew=body.period)
 
 
 class SubscriptionCorrection(BaseModel):
@@ -160,13 +183,22 @@ async def summary(
     selected_tenant = tenant(user, org_id)
     await authorize_subscription_ui(db, user, selected_tenant)
     items = await list_subscriptions(db, selected_tenant)
+    pilot = await pilot_enabled(db, selected_tenant)
     return {
-        "payments_enabled": settings.is_yookassa_enabled,
+        "pilot": pilot,
+        "payments_enabled": settings.is_yookassa_enabled and not pilot,
         "month_price_kopecks": settings.subscription_month_price_kopecks,
         "items": items,
-        "can_create": len(items) < 3
-        or any(i.state == "active" and not i.is_free for i in items),
+        "can_create": await can_create_terminal(db, selected_tenant, pilot, items),
     }
+
+
+async def require_purchase(db: AsyncSession, user: dict) -> None:
+    await authorize_subscription_ui(db, user, tenant(user))
+    if user.get("role_id") == 4:
+        raise HTTPException(403, "Недостаточно прав для покупки")
+    if await pilot_enabled(db, tenant(user)):
+        raise HTTPException(409, "В пилоте L4Desk подписка не требуется")
 
 
 @router.post("/subscriptions/quote")
@@ -175,9 +207,7 @@ async def subscription_quote(
     user: dict = Depends(require_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
-    await authorize_subscription_ui(db, user, tenant(user))
-    if user.get("role_id") == 4:
-        raise HTTPException(403, "Недостаточно прав для покупки")
+    await require_purchase(db, user)
     return await quote(db, tenant(user), body.items)
 
 
@@ -187,9 +217,7 @@ async def checkout(
     user: dict = Depends(require_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
-    await authorize_subscription_ui(db, user, tenant(user))
-    if user.get("role_id") == 4:
-        raise HTTPException(403, "Недостаточно прав для покупки")
+    await require_purchase(db, user)
     email = str(user.get("email") or user.get("username") or "")
     if "@" not in email:
         raise HTTPException(422, "Для оплаты укажите email в профиле")

@@ -32,6 +32,7 @@ from app.services.media_orchestrator_client import (
     MediaSessionConflictError,
     media_orchestrator_client,
 )
+from app.services.pilot_time import require_pc_time
 from app.services.remote_session_metering import (
     close_remote_session,
     initial_metering_cursor,
@@ -280,6 +281,10 @@ class RemoteSessionUseCase:
                     ),
                 },
             )
+
+        # A replay above must not require a second admission.
+        if session_type == "console" or mode == "desktop":
+            await require_pc_time(self.db, user, terminal)
 
         # Ensure L4DeskTerminal record exists for foreign key constraint
         await self.repo.ensure_l4desk_terminal(
@@ -558,6 +563,7 @@ class RemoteSessionUseCase:
             details={
                 "session_id": provider_session_id,
                 "session_type": session_type,
+                "mode": mode if session_type == "video" else None,
                 "lease_id": lease_id,
             },
         )

@@ -1,5 +1,6 @@
 /** Stable admission reasons; never expose provider payloads or credentials. */
 const videoErrors: Record<string, string> = {
+  pilot_time_exhausted: "Нажмите «Продлить», чтобы продолжить бесплатно.",
   camera_inbox_busy: "Сервис камеры временно не успевает обрабатывать запросы. Повторите попытку позже.",
   camera_main_app_or_gauge_not_fresh: "Сведения о камере устарели. Дождитесь обновления состояния устройства.",
   transport_not_configured: "На сервере не настроены порты видеотранспорта. Обратитесь к администратору.",

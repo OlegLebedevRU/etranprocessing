@@ -28,6 +28,49 @@ describe("opening a Janus socket", () => {
   function client() {
     return new JanusStreamingClient({ onRemoteTrack: vi.fn() });
   }
+  it("renegotiates on the same streaming handle only on definitive ICE failure", async () => {
+    const pc = {
+      connectionState: "connected", iceConnectionState: "connected", close: vi.fn(),
+      oniceconnectionstatechange: null as null | (() => void),
+      onconnectionstatechange: null as null | (() => void),
+      setRemoteDescription: vi.fn(), createAnswer: async () => ({ type: "answer", sdp: "test" }),
+      setLocalDescription: vi.fn(),
+    };
+    vi.stubGlobal("RTCPeerConnection", class { constructor() { return pc; } });
+    vi.stubGlobal("RTCSessionDescription", class {});
+    const failed = vi.fn();
+    const c = new JanusStreamingClient({ onRemoteTrack: vi.fn(), onIceFailed: failed });
+    const starting = c.start(target);
+    const ws = Socket.instances[0];
+    ws.readyState = Socket.OPEN;
+    ws.onopen?.();
+    const last = () => JSON.parse(ws.send.mock.calls.at(-1)![0]);
+    const reply = async (data: object) => {
+      ws.onmessage?.({ data: JSON.stringify({ transaction: last().transaction, ...data }) });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await vi.advanceTimersByTimeAsync(0);
+    await reply({ janus: "success", data: { id: 8 } });
+    await reply({ janus: "success", data: { id: 9 } });
+    await reply({ janus: "event" });
+    await starting;
+    pc.iceConnectionState = "disconnected";
+    pc.oniceconnectionstatechange?.();
+    expect(failed).not.toHaveBeenCalled();
+    pc.connectionState = "failed";
+    pc.onconnectionstatechange?.();
+    pc.iceConnectionState = "failed";
+    pc.oniceconnectionstatechange?.();
+    expect(failed).toHaveBeenCalledOnce();
+    const result = failed.mock.calls[0][0]();
+    expect(last()).toMatchObject({ session_id: 8, handle_id: 9, body: { request: "watch", id: 1, restart: true } });
+    await reply({ janus: "event", jsep: { type: "offer", sdp: "test" } });
+    await result;
+    expect(last().body.request).toBe("start");
+    await c.stop();
+    expect(pc.onconnectionstatechange).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it("bounds retries without creating a session", async () => {
     const result = expect(client().start(target)).rejects.toThrow("трёх попыток");
     await vi.advanceTimersByTimeAsync(13000);

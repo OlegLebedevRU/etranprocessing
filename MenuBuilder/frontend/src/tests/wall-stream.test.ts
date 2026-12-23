@@ -5,6 +5,7 @@ import { acquirePublisher } from "../utils/videoPublisher";
 const f = vi.hoisted(() => ({
   acquire: vi.fn(), start: vi.fn(), stop: vi.fn(), release: vi.fn(), prepare: vi.fn(),
   play: vi.fn(), detach: vi.fn(), closed: vi.fn(), watch: vi.fn(), renew: vi.fn(),
+  viewer: vi.fn(),
 }));
 vi.mock("../api/video", () => ({
   acquireControlLease: f.acquire, startDeviceStream: f.start, stopDeviceStream: f.stop,
@@ -15,6 +16,7 @@ vi.mock("../utils/portalSocket", () => ({ watchPortalView: f.watch }));
 vi.mock("../utils/browserVideoCodecs", () => ({ browserVideoCodecs: () => ({ h264: true }) }));
 vi.mock("../api/janusClient", () => ({
   JanusStreamingClient: class {
+    constructor(options: unknown) { f.viewer(options); }
     prepare = f.prepare;
     start = f.play;
     stop = f.closed;
@@ -60,6 +62,41 @@ describe("private wall", () => {
     expect(f.stop).toHaveBeenCalledExactlyOnceWith(12, "lease-a");
     expect(f.release).toHaveBeenCalledExactlyOnceWith(12, "lease-a");
     expect(f.closed).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("repairs only the viewer once, stops after a second failure and ignores late events", async () => {
+    const tile = new WallStream(12, source, vi.fn());
+    const ready = tile.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const client = f.viewer.mock.calls[0][0];
+    client.onRemoteTrack({});
+    tile.frame();
+    await ready;
+    await vi.advanceTimersByTimeAsync(5500);
+    const restart = vi.fn().mockResolvedValue(undefined);
+    client.onIceFailed(restart);
+    tile.frame();
+    expect(f.acquire).toHaveBeenCalledOnce();
+    expect(f.start).toHaveBeenCalledOnce();
+    expect(f.stop).not.toHaveBeenCalled();
+    client.onIceFailed(restart);
+    await vi.advanceTimersByTimeAsync(0);
+    client.onIceFailed(restart);
+    expect(restart).toHaveBeenCalledOnce();
+    expect(f.stop).toHaveBeenCalledOnce();
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds recovery when negotiation succeeds but no frame arrives", async () => {
+    const tile = new WallStream(12, source, vi.fn());
+    const ready = tile.start();
+    await vi.advanceTimersByTimeAsync(0);
+    f.viewer.mock.calls[0][0].onIceFailed(async () => {});
+    await vi.advanceTimersByTimeAsync(20_001);
+    await ready;
+    expect(f.release).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 

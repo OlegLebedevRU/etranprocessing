@@ -61,6 +61,7 @@ from app.services.media_orchestrator_client import (
     MediaOrchestratorError,
     media_orchestrator_client,
 )
+from app.services.pilot_time import require_pc_time
 from app.services.remote_session_metering import (
     checkpoint_due,
     checkpoint_remote_session,
@@ -249,6 +250,7 @@ class ControlStatusResponse(BaseModel):
 
 
 class LeaseAcquireRequest(BaseModel):
+    esp32_journal: bool = False
     channel: Literal["camera", "desktop"] | None = None
     scope: str = "input"
     ttl_sec: int | None = None
@@ -766,6 +768,9 @@ async def acquire_device_control_lease(
 
     repo = L4DeskRepository(db)
     channel = body.channel if body and scope == "stream" else None
+    journal = bool(body and body.esp32_journal)
+    if scope == "console" and not journal:
+        await require_pc_time(db, user, terminal)
     active_sess = await repo.get_active_session_by_terminal_id(
         terminal.id, channel=channel or session_type_for_scope
     )
@@ -835,7 +840,13 @@ async def acquire_device_control_lease(
                 active_sess = None
             if not active_sess:
                 await _open_local_session(
-                    repo, terminal, user, lease_id, f"op-console-{lease_id}"
+                    repo,
+                    terminal,
+                    user,
+                    lease_id,
+                    f"op-console-journal-{lease_id}"
+                    if journal
+                    else f"op-console-{lease_id}",
                 )
                 await db.commit()
         except Exception:
@@ -1092,6 +1103,9 @@ async def start_device_stream(
             )
         lease_id = str(lease_info["lease_id"])
 
+    # Older agents acquire an exclusive stream without naming its channel.
+    if body.mode == "desktop" and not active_sess:
+        await require_pc_time(db, user, terminal)
     source_id = body.source_id
     if body.mode == "desktop" and source_id in ("0", "disp", "desktop", ""):
         with contextlib.suppress(Exception):
@@ -1218,6 +1232,13 @@ async def start_device_stream(
                 if extended
                 else f"op-stream-{stream_inst_id}"
             )
+            if body.mode == "desktop" and media_channel == "exclusive":
+                # Older screen publishers share the exclusive channel with legacy cameras.
+                session_operation = (
+                    f"op-stream-v2-desktop-{stream_inst_id}"
+                    if extended
+                    else f"op-stream-desktop-{stream_inst_id}"
+                )
             if not extended:
                 set_mountpoint_stream_instance(device_id, stream_inst_id)
             await repo.ensure_l4desk_terminal(

@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import Terminal
+from app.models import Org, Terminal
 from app.schemas.leo4proxy import Leo4ProxyEndpoint, Leo4ProxyPolicy
 
 logger = logging.getLogger(__name__)
@@ -134,6 +134,12 @@ async def subscription_allowance(
         return False
     if subscription.user_disabled_at is not None and not ignore_user_disable:
         return False
+    if (
+        settings.l4desk_pilot_enabled
+        and getattr(await db.get(Org, terminal.org_id), "site_mode", None) == "l4desk"
+    ):
+        # A pilot waives subscription dates only, never terminal activation.
+        return bool(terminal.is_active)
     stmt = (
         select(L4DeskTerminal.terminal_id)
         .where(

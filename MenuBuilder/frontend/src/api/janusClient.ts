@@ -7,6 +7,7 @@ interface JanusTarget {
 export interface JanusClientOptions {
   iceServers?: RTCIceServer[];
   onRemoteTrack: (stream: MediaStream) => void;
+  onIceFailed?: (restart: () => Promise<void>) => void;
   onStatusChange?: (status: string) => void;
   onError?: (error: Error | string) => void;
 }
@@ -72,6 +73,7 @@ export class JanusStreamingClient {
   }
   private iceServers: RTCIceServer[];
   private onRemoteTrack: (stream: MediaStream) => void;
+  private onIceFailed?: JanusClientOptions["onIceFailed"];
   private onStatusChange?: (status: string) => void;
   private onError?: (error: Error | string) => void;
 
@@ -87,6 +89,7 @@ export class JanusStreamingClient {
   constructor(options: JanusClientOptions) {
     this.iceServers = [{ urls: "stun:stun.cloudflare.com:3478" }, ...(options.iceServers ?? [])];
     this.onRemoteTrack = options.onRemoteTrack;
+    this.onIceFailed = options.onIceFailed;
     this.onStatusChange = options.onStatusChange;
     this.onError = options.onError;
   }
@@ -359,12 +362,31 @@ export class JanusStreamingClient {
     if (pin) {
       watchBody.pin = pin;
     }
-    await this.sendTransaction({
+    const watch = (restart: boolean) => this.sendTransaction({
       janus: "message",
       session_id: this.sessionId,
       handle_id: this.handleId,
-      body: watchBody,
+      body: restart ? { ...watchBody, restart: true } : watchBody,
     });
+    const pc = this.pc;
+    await watch(false);
+    if (!this.onIceFailed || this.pc !== pc) return;
+    // Keep the original authenticated handle. Streaming answers watch/restart
+    // with an offer handled by the same JSEP path as the initial watch.
+    let failed = false;
+    const observe = () => {
+      if (this.pc !== pc || this.isDestroyed) return;
+      if (pc.connectionState === "connected" && (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed")) failed = false;
+      if (failed || (pc.iceConnectionState !== "failed" && pc.connectionState !== "failed")) return;
+      failed = true;
+      this.onIceFailed?.(async () => {
+        if (this.pc !== pc || this.isDestroyed) return;
+        const reply = await watch(true);
+        if (reply?.jsep?.type !== "offer") throw new Error("Missing ICE restart offer");
+      });
+    };
+    pc.oniceconnectionstatechange = pc.onconnectionstatechange = observe;
+    observe();
   }
 
   public async getVideoReceiveStats(): Promise<VideoReceiveStats | null> {
@@ -432,6 +454,7 @@ export class JanusStreamingClient {
     this.pendingTransactions.clear();
 
     if (this.pc) {
+      this.pc.oniceconnectionstatechange = this.pc.onconnectionstatechange = null;
       this.pc.close();
       this.pc = null;
     }

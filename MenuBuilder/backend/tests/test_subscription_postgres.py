@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 from etranprocessing_db import Base
+from etranprocessing_db.file_manager import FileManagerOperation
 from sqlalchemy import create_mock_engine, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -829,3 +830,185 @@ async def test_posted_history_is_immutable_but_late_duration_is_reported(pg):
         )
         assert result[0]["video_seconds"] == 60 and result[0]["console_seconds"] == 30
         assert len(list(await db.scalars(select(FinLedgerTransaction)))) == 1
+
+
+async def test_pilot_time_scopes_and_concurrent_extension(pg, monkeypatch):
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+    from sqlalchemy import func
+
+    from app.models import User
+    from app.models_l4desk import L4DeskAuditEvent, L4DeskRemoteSession
+    from app.services import pilot_time
+
+    factory, _ = pg
+    monkeypatch.setattr(settings, "l4desk_pilot_enabled", True)
+    user = {"user_id": 41, "org_id": 9911, "role_id": 5, "sub": "pilot-owner"}
+    at = datetime(2026, 12, 23, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at
+
+    monkeypatch.setattr(pilot_time, "datetime", Clock)
+    async with factory() as db:
+        org = await db.get(Org, 9911)
+        org.site_mode = "classic"
+        with pytest.raises(HTTPException) as exc:
+            await pilot_time.allowance(db, user)
+        assert exc.value.status_code == 403
+        org.site_mode = "l4desk"
+        org.default_site = "l4desk"
+        db.add(User(id=41, username=user["sub"], md5_password="", org_id=9911))
+        await db.flush()
+        for index, (channel, kind, seconds) in enumerate(
+            [
+                ("desktop", "video", 400),
+                ("exclusive", "console", 700),
+                ("camera", "video", 2000),
+                ("exclusive", "console", 2000),
+                ("exclusive", "video", 100),
+                ("exclusive", "video", 2000),
+            ]
+        ):
+            db.add(
+                L4DeskRemoteSession(
+                    terminal_id=1,
+                    tenant_id=9911,
+                    session_type=kind,
+                    media_channel=channel,
+                    requested_by_user_id=41,
+                    active_at=at - timedelta(seconds=seconds),
+                    closed_at=at,
+                    state="closed",
+                    provider_lease_id=str(index),
+                    correlation_id="test",
+                    operation_id=f"op-console-journal-{index}"
+                    if index == 3
+                    else str(index),
+                )
+            )
+        for op, mode in (("4", "desktop"), ("5", "camera")):
+            db.add(
+                L4DeskAuditEvent(
+                    tenant_id=9911,
+                    correlation_id="test",
+                    operation_id=op,
+                    actor="41",
+                    event_type="remote_video_session_started",
+                    subject_type="terminal",
+                    subject_id="1",
+                    outcome="success",
+                    details={"mode": mode},
+                )
+            )
+        t = at - timedelta(seconds=600)
+        db.add(
+            FileManagerOperation(
+                id=uuid4(),
+                lease_id=uuid4(),
+                terminal_id=2,
+                tenant_id=9911,
+                owner_user_id=user["sub"],
+                owner_session_id="fake",
+                owner_role="user",
+                kind="session",
+                state="active",
+                path="",
+                created_at=t,
+                updated_at=at,
+                expires_at=at + timedelta(seconds=30),
+                data={"applied_expires_at": at.isoformat()},
+            )
+        )
+        await db.commit()
+        # Exactly 1800 seconds, even with concurrent camera and journal traffic.
+        used, active = (
+            await db.execute(
+                pilot_time.usage_statement(
+                    41, user["sub"], pilot_time.day_start(at), at
+                )
+            )
+        ).one()
+        assert used == 1800 and active == 1
+        snapshot = await pilot_time.allowance(db, user)
+        assert snapshot.remaining == 0 and snapshot.active == 1
+        other = await pilot_time.allowance(db, {**user, "user_id": 42, "sub": "other"})
+        assert other.remaining == 1800 and not other.active
+        with pytest.raises(HTTPException, match="pilot_time_exhausted"):
+            await pilot_time.require_pc_time(db, user, await db.get(Terminal, 1))
+
+    async def extend():
+        async with factory() as db:
+            return await pilot_time.allowance(db, user, renew=snapshot.period)
+
+    a, b = await asyncio.gather(extend(), extend())
+    assert a == b and a.remaining == 1800 and a.period != snapshot.period
+    at += timedelta(seconds=12)
+    async with factory() as db:
+        current = await pilot_time.allowance(db, user, renew=a.period)
+        assert current.remaining == 1788
+        assert (
+            await db.scalar(
+                select(func.count())
+                .select_from(L4DeskAuditEvent)
+                .where(L4DeskAuditEvent.event_type == pilot_time.EXTEND)
+            )
+            == 1
+        )
+        at = at.replace(hour=21, minute=0, second=0)
+        tomorrow = await pilot_time.allowance(db, user)
+        assert tomorrow.remaining == 1800 and tomorrow.day_ends_in == 86400
+
+
+async def test_pilot_tenth_pc_is_serialized_and_disabled_pc_counts(pg, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.services.subscriptions import list_subscriptions
+
+    factory, _ = pg
+    monkeypatch.setattr(settings, "l4desk_pilot_enabled", True)
+    monkeypatch.setattr(settings, "product_scope_split_enabled", True)
+    async with factory() as db:
+        org = await db.get(Org, 9911)
+        org.site_mode = org.default_site = "l4desk"
+        for i in range(1, 10):
+            if i <= 3:
+                term = await db.get(Terminal, i)
+            else:
+                term = Terminal(id=i, device_id=i, sn=f"pending-{i}", org_id=9911)
+                db.add(term)
+            term.l4desk_subscription_enabled = True
+        (await db.get(Terminal, 1)).is_active = False
+        (await db.get(L4DeskTerminal, 2)).user_disabled_at = datetime.now(UTC)
+        await db.commit()
+        states = await list_subscriptions(db, 9911)
+        assert [x.allowed for x in states] == [False, False, True]
+
+    async def create(i):
+        async with factory() as db:
+            try:
+                await check_creation_limit(db, 9911)
+            except HTTPException as exc:
+                assert exc.detail["code"] == "pilot_device_limit"
+                return False
+            db.add(
+                Terminal(
+                    id=i,
+                    device_id=i,
+                    sn=f"pending-{i}",
+                    org_id=9911,
+                    l4desk_subscription_enabled=True,
+                )
+            )
+            await db.commit()
+            return True
+
+    assert sum(await asyncio.gather(create(10), create(11))) == 1
+    async with factory() as db:
+        (await db.get(L4DeskTerminal, 1)).deleted_at = datetime.now(UTC)
+        await db.commit()
+    assert await create(12)

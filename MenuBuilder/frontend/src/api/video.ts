@@ -325,12 +325,14 @@ export async function acquireControlLease(
   scope: "console" | "view" | "stream" | "input" = "input",
   ttlSec?: number,
   sessionId?: string,
-  channel?: "desktop" | "camera"
+  channel?: "desktop" | "camera",
+  esp32Journal = false
 ): Promise<ControlLease> {
   const { data } = await client.post<ControlLease>(`/v1/video/devices/${deviceId}/control/lease`, {
     scope,
     ttl_sec: ttlSec,
     session_id: sessionId,
+    ...(esp32Journal ? { esp32_journal: true } : {}),
     channel,
   }, { _retry: true, timeout: 10000 } as AxiosRequestConfig);
   return data;

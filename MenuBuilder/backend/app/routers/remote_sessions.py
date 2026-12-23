@@ -32,9 +32,16 @@ class SessionStartRequest(BaseModel):
 
     @field_validator("operation_id")
     @classmethod
-    def reserve_camera_session_namespace(cls, value: str | None) -> str | None:
-        if value and value.startswith("op-stream-v2-camera"):
-            raise ValueError("Camera session operation namespace is server-owned")
+    def reserve_session_namespace(cls, value: str | None) -> str | None:
+        if value and value.startswith(
+            (
+                "op-stream-v2-camera",
+                "op-stream-v2-desktop-",
+                "op-stream-desktop-",
+                "op-console-journal-",
+            )
+        ):
+            raise ValueError("Session operation namespace is server-owned")
         return value
 
 

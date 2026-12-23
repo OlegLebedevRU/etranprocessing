@@ -26,6 +26,7 @@ export interface UserInfo {
   token_type?: string;
   is_impersonated?: boolean;
   org_name?: string | null;
+  l4desk_pilot?: boolean;
   site_mode?: "classic" | "l4desk" | "both";
   default_site?: "classic" | "l4desk" | null;
   classic_licenses_enabled?: boolean;

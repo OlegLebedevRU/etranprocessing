@@ -4,7 +4,7 @@ import {
   FileOutlined, FolderFilled, HddOutlined, ReloadOutlined, SearchOutlined, UploadOutlined,
 } from "@ant-design/icons";
 import { MAX_FM_BYTES, type FmEntry } from "../../api/fileManager";
-import { fmJoin, fmParent } from "./navigation";
+import { fmJoin, fmParent, formatFileSize } from "./navigation";
 
 type Props = {
   path: string; roots: string[]; entries: FmEntry[]; offset: number; more: boolean;
@@ -14,11 +14,6 @@ type Props = {
 };
 
 const names = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
-const units = ["Б", "КиБ", "МиБ", "ГиБ", "ТиБ"];
-function size(bytes: number) {
-  const i = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log2(bytes) / 10)));
-  return (bytes / 1024 ** i).toLocaleString("ru", { maximumFractionDigits: 1 }) + " " + units[i];
-}
 
 export function FileBrowser({ path, roots, entries, offset, more, disabled, writable, selected, select, browse, back, forward, transfer }: Props) {
   const [sort, setSort] = useState({ column: "name", direction: 1 });
@@ -132,7 +127,7 @@ export function FileBrowser({ path, roots, entries, offset, more, disabled, writ
                 }
               }}>
               <td title={item.name}>{item.directory ? <FolderFilled /> : <FileOutlined />}<span>{item.name}</span></td>
-              <td title={item.directory ? undefined : item.size_bytes.toLocaleString("ru") + " байт"}>{item.directory ? "—" : size(item.size_bytes)}</td>
+              <td title={item.directory ? undefined : item.size_bytes.toLocaleString("ru") + " байт"}>{item.directory ? "—" : formatFileSize(item.size_bytes)}</td>
               <td><button disabled={disabled || tooBig} aria-label={item.directory ? "Открыть папку" : "Скачать"}
                 title={tooBig ? "Файл больше 64 МиБ" : item.directory ? "Открыть папку" : "Скачать"} onClick={e => { e.stopPropagation(); open(); }}>
                 {item.directory ? <ArrowRightOutlined /> : <DownloadOutlined />}

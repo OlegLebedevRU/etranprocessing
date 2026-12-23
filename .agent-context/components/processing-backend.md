@@ -188,3 +188,7 @@ admission. response_model_exclude_none сохраняет старый JSON бе
 Ruff/format/pyright, 156 tests, deployed health и прямой authenticated mTLS GET
 прошли; возвращены 4 канала с public fallback IP и TTL 86400. Миграций нет.
 Native consumer/signing статус: [packet](../../docs/term_net-leo4proxy-dns-srv-implementation-context.md).
+
+### Пилот L4Desk · 2026-12-23
+
+При `L4DESK_PILOT_ENABLED=true` для зарегистрированных ПК организации L4Desk проверка LEO4PROXY пропускает проверку оплаченного срока. Блокировки остаются в силе. Согласуйте значение с MenuBuilder. [Локальные проверки и границы пилота](../tasks/completed/2026-12-23-l4desk-pilot.md).

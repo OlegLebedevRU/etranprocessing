@@ -138,7 +138,7 @@ function Terminal({ deviceId, sn, orgId, system, session, dual, isActiveTab = tr
         <option value="linux">Linux · диагностика</option><option value="esp32">ESP32 · журнал</option>
       </select>}
       <button className="cp-primary" disabled={phase === "closing" || !enabled}
-        onClick={() => active ? void terminal.disconnect() : void terminal.connect()}>
+        onClick={() => active ? void terminal.disconnect() : void terminal.connect(liveLog)}>
         <PoweroffOutlined />{active ? "Отключить" : "Подключить"}
       </button>
       <button title="Профиль консоли" aria-expanded={details} onClick={() => setDetails(!details)}><DashboardOutlined /></button>
