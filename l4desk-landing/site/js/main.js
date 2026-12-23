@@ -1,4 +1,31 @@
 (() => {
+  // Yandex Metrika loads from this first-party script on the public landing page only.
+  const counter = 115248881;
+  const production = location.hostname === 'l4desk.ru';
+  function goal(name) {
+    if (!production) return;
+    try { window.ym?.(counter, 'reachGoal', name); } catch { /* Analytics must not interrupt the form. */ }
+  }
+  if (production) {
+    const ym = window.ym = window.ym || function () { (ym.a = ym.a || []).push(arguments); };
+    ym.l = ym.l || Date.now();
+    const src = 'https://mc.yandex.ru/metrika/tag.js?id=' + counter;
+    if (!Array.from(document.scripts).some(script => script.src === src)) {
+      const tag = document.createElement('script');
+      tag.async = true;
+      tag.src = src;
+      document.head.append(tag);
+    }
+    ym(counter, 'init', {
+      ssr: true, webvisor: true, clickmap: true, ecommerce: 'dataLayer',
+      referrer: document.referrer, url: location.href, accurateTrackBounce: true, trackLinks: true
+    });
+  }
+
+  document.querySelectorAll('a[href="https://dev.leo4.ru:3000/register"]').forEach(link => {
+    link.addEventListener('click', () => goal('register_click'));
+  });
+
   const yearEl = document.getElementById("year");
   if (yearEl) yearEl.textContent = String(new Date().getFullYear());
 
@@ -71,6 +98,7 @@
           const label = document.createElement("label");
           label.textContent = `Сколько будет ${nativeChallenge.question}?`;
           nativeAnswer = document.createElement("input");
+          nativeAnswer.className = "ym-disable-keys";
           nativeAnswer.type = "text"; nativeAnswer.inputMode = "numeric";
           nativeAnswer.maxLength = 3; nativeAnswer.autocomplete = "off";
           label.append(nativeAnswer);
@@ -144,6 +172,7 @@
         status.textContent = result.message || "Не удалось отправить обращение. Попробуйте позже.";
         if (response.ok && result.ok) {
           submitted = true;
+          goal('lead_sent');
           previewButton.textContent = "Обращение отправлено";
           form.querySelectorAll("input, textarea, [data-preview-topic]").forEach((field) => { field.disabled = true; });
         }
@@ -160,52 +189,109 @@
     });
   }
 
-  // Links retain a full-size fallback when JavaScript is unavailable.
-  const imageDialog = document.getElementById("image-dialog");
-  if (imageDialog && typeof imageDialog.showModal === "function") {
-    let opener;
-    document.querySelectorAll("[data-image-open]").forEach((link) => {
-      link.addEventListener("click", (event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        opener = link;
-        const img = link.querySelector("img");
-        const fullImage = imageDialog.querySelector("img");
-        fullImage.src = link.href;
-        fullImage.alt = img.alt;
-        imageDialog.querySelector("p").textContent = link.dataset.caption || img.alt;
-        imageDialog.showModal();
-        document.body.style.overflow = "hidden";
-      });
-    });
-    imageDialog.querySelector(".dialog-close").addEventListener("click", () => imageDialog.close());
-    imageDialog.addEventListener("click", (event) => {
-      if (event.target === imageDialog) {
-        const bounds = imageDialog.getBoundingClientRect();
-        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) imageDialog.close();
-      }
-    });
-    imageDialog.addEventListener("close", () => {
-      document.body.style.overflow = "";
-      opener?.focus({ preventScroll: true });
-    });
-  }
+const names = {
+    desk: 'Рабочий стол', console: 'Консоль', files: 'Файловый менеджер',
+    mcp: 'ИИ-ассистент и L4MCP', cameras: 'Видеостена камер', screens: 'Видеостена экранов',
+  };
+  const walls = {
+    cameras: ['Рампа 02', 'Склад А', 'Упаковка', 'Въезд'],
+    screens: ['Диспетчерская', 'Зона приёмки', 'Комплектация', 'Отгрузка'],
+  };
+  const src = name => 'images/studio/' + name + '.webp';
+  const viewer = document.querySelector('#viewer');
+  const media = document.querySelector('#media');
+  const preview = document.querySelector('.preview button[data-zoom]');
+  const panels = [...document.querySelectorAll('[data-panel]')];
+  const tiles = document.querySelector('.tiles');
+  let group = 'cameras';
 
-  // Reveal only when a section enters the viewport; static content remains visible without JS.
-  if ("IntersectionObserver" in window && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    const targets = document.querySelectorAll(".section-head, .feature-card, .integration-card, .steps li");
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("is-visible");
-          observer.unobserve(entry.target);
-        }
-      });
-    }, { threshold: 0.08, rootMargin: "0px 0px -30px 0px" });
-    targets.forEach((target) => {
-      target.classList.add("reveal");
-      observer.observe(target);
-    });
-    document.documentElement.classList.add("has-motion");
+  function selectFeature(name) {
+    for (const article of panels) {
+      const current = name === article.dataset.panel;
+      article.classList.toggle('selected', current);
+      article.querySelector('button').setAttribute('aria-expanded', String(current));
+      article.querySelector('div').hidden = !current;
+    }
+    preview.dataset.zoom = name;
+    const image = preview.querySelector('img');
+    image.srcset = 'images/studio/' + name + '-sm.webp 800w, ' + src(name) + ' 1600w';
+    image.sizes = '(max-width: 960px) 90vw, 52vw';
+    image.src = src(name);
+    image.alt = names[name] + ' · демонстрационный пример';
   }
+  panels.forEach(article => article.querySelector('button').onclick = () => selectFeature(article.dataset.panel));
+  document.querySelectorAll('[data-choose]').forEach(a => a.onclick = () => selectFeature(a.dataset.choose));
+  function selectWall(name) {
+    group = name;
+    document.querySelectorAll('button[data-wall]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.wall === name)));
+    tiles.dataset.group = name;
+    tiles.setAttribute('aria-label', names[name]);
+    tiles.querySelectorAll('button').forEach((b, i) => {
+      b.querySelector('b').textContent = walls[name][i];
+      const image = b.querySelector('img');
+      image.srcset = 'images/studio/' + name + '-sm.webp 800w, ' + src(name) + ' 1600w';
+      image.sizes = '(max-width: 760px) 100vw, 1300px';
+      image.src = src(name);
+    });
+    document.querySelector('.all').dataset.zoom = name;
+  }
+  document.querySelectorAll('[data-wall]').forEach(b => b.onclick = () => selectWall(b.dataset.wall));
+  const selectHash = () => {
+    const panel = panels.find(p => '#' + p.id === location.hash);
+    if (panel) selectFeature(panel.dataset.panel);
+  };
+  selectWall('cameras');
+  selectFeature('desk');
+  selectHash();
+  window.addEventListener('hashchange', selectHash);
+
+  function show(title, element) {
+    document.getElementById('viewer-title').textContent = title;
+    media.replaceChildren(element);
+    viewer.showModal();
+  }
+  document.querySelectorAll('[data-zoom]').forEach(b => b.onclick = () => {
+    const image = new Image();
+    image.src = src(b.dataset.zoom);
+    image.alt = names[b.dataset.zoom];
+    show(image.alt + ' · пример', image);
+  });
+  tiles.querySelectorAll('button').forEach((b, i) => b.onclick = () => {
+    const shot = b.querySelector('.crop').cloneNode(true);
+    shot.querySelector('img').removeAttribute('srcset');
+    shot.querySelector('img').loading = 'eager';
+    show(walls[group][i] + ' · пример', shot);
+  });
+  document.querySelectorAll('[data-film]').forEach(b => b.onclick = () => {
+    const video = document.createElement('video');
+    video.controls = true;
+    video.playsInline = true;
+    video.poster = 'images/studio/overview.jpg';
+    video.src = 'images/studio/overview-23.mp4';
+    const track = document.createElement('track');
+    track.kind = 'captions';
+    track.srclang = 'ru';
+    track.label = 'Русский';
+    track.src = 'images/studio/overview-23.vtt';
+    video.append(track);
+    show('L4Desk · обзор сервиса', video);
+    video.play().catch(() => { /* The native play control remains available. */ });
+    goal('overview_play');
+  });
+  viewer.querySelector('button').onclick = () => viewer.close();
+  viewer.addEventListener('click', event => {
+    if (event.target === viewer) viewer.close();
+  });
+  viewer.addEventListener('close', () => {
+    media.querySelector('video')?.pause();
+    media.replaceChildren();
+  });
+  document.getElementById('enterprise').onclick = () => {
+    const message = form.elements.namedItem('message');
+    if (!message.value.trim()) {
+      message.value = 'Интересует установка L4Desk на корпоративном сервере. ';
+      message.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    goal('enterprise_interest');
+  };
 })();
