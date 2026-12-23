@@ -25,7 +25,6 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
-  DownloadOutlined,
   EditOutlined,
   KeyOutlined,
   PlusOutlined,
@@ -43,6 +42,7 @@ import {
   setTerminalActivity,
 } from "../../api/settings";
 import { useSession } from "../../session/SessionContext";
+import AgentDownloads from "../../components/AgentDownloads";
 import OnboardingWizardModal from "../../components/OnboardingWizardModal";
 import TerminalSettingsEditModal from "../../components/TerminalSettingsEditModal";
 import CertificatePinModal from "../../components/CertificatePinModal";
@@ -699,42 +699,7 @@ function TenantTerminalsSettingsPage() {
               )}
             </div>
 
-            {pinDeliveryData.sys && pinDeliveryData.sys !== "windows" ? (
-            <Paragraph>Выбрана платформа {pinDeliveryData.sys}. Используйте PIN в клиенте для этой платформы. Установщик Windows для неё не подходит.</Paragraph>
-          ) : (
-            <Card
-              size="small"
-              style={{ background: "#f0f5ff", borderColor: "#adc6ff", marginBottom: 16 }}
-            >
-              <Space direction="vertical" style={{ width: "100%" }}>
-                <Text strong>Установка и активация Агента:</Text>
-                <Paragraph style={{ margin: 0, fontSize: 13 }}>
-                  1. Используйте утверждённый установочный пакет Агента для Windows.
-                  <br />
-                  2. Запустите инсталлятор на целевом компьютере.
-                  <br />
-                  3. Введите указанный PIN-код при запросе мастера установки.
-                  <br />
-                  4. После выпуска сертификата терминал автоматически перейдёт в онлайн.
-                </Paragraph>
-                <div style={{ marginTop: 8 }}>
-                  {pinDeliveryData.agent_release_url ? (
-<Button
-                    type="primary"
-                    icon={<DownloadOutlined />}
-                    href={pinDeliveryData.agent_release_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Скачать Агент L4Desk (v{pinDeliveryData.agent_version})
-                  </Button>
-                ) : (
-                  <Text type="secondary">Агент v{pinDeliveryData.agent_version}: ссылка на загрузку пока не опубликована.</Text>
-                )}
-                </div>
-              </Space>
-            </Card>
-          )}
+            <AgentDownloads terminal={pinDeliveryData} />
 
             <div style={{ fontSize: 12, color: "#8c8c8c" }}>
               Тариф: {pinDeliveryData.is_free ? "Льготный (0 ₽/цикл)" : "Стандартный"} | Ordinal: №{pinDeliveryData.ordinal}

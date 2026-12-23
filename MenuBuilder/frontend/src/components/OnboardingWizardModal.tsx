@@ -21,7 +21,6 @@ import {
 import {
   DesktopOutlined,
   KeyOutlined,
-  DownloadOutlined,
   CheckCircleOutlined,
   ClockCircleOutlined,
   CopyOutlined,
@@ -40,6 +39,7 @@ import {
   type TerminalOnboardResponse,
   type TerminalReadiness,
 } from "../api/settings";
+import AgentDownloads from "./AgentDownloads";
 import RefusalReasonCard from "./RefusalReasonCard";
 import CertificatePinModal from "./CertificatePinModal";
 
@@ -378,43 +378,7 @@ export default function OnboardingWizardModal({
             {!createdTerminal.pin && <Button type="primary" onClick={() => setPinModalOpen(true)}>Получить PIN</Button>}
           </Card>
 
-          {createdTerminal.sys && createdTerminal.sys !== "windows" ? (
-            <Paragraph>Выбрана платформа {createdTerminal.sys}. Используйте PIN в клиенте для этой платформы. Установщик Windows для неё не подходит.</Paragraph>
-          ) : (
-            <Card
-            size="small"
-            style={{ background: "#f0f5ff", borderColor: "#adc6ff", marginBottom: 20 }}
-          >
-            <Space direction="vertical" style={{ width: "100%" }}>
-              <Text strong style={{ color: "#1d39c4" }}>
-                Инструкция по установке Агента на компьютер:
-              </Text>
-              <Paragraph style={{ margin: 0, fontSize: 13, lineHeight: 1.6 }}>
-                1. Используйте утверждённый установочный пакет Агента для Windows.
-                <br />
-                2. Запустите инсталлятор и введите указанный выше <strong>PIN-код</strong>.
-                <br />
-                3. Агент автоматически выпустит клиентский сертификат, подключится к защищённой шине и
-                перейдёт в режим готовности.
-              </Paragraph>
-              <div style={{ marginTop: 10 }}>
-                {createdTerminal.agent_release_url ? (
-<Button
-                  type="primary"
-                  icon={<DownloadOutlined />}
-                  href={createdTerminal.agent_release_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Скачать агент (v{createdTerminal.agent_version})
-                </Button>
-                ) : (
-                  <Text type="secondary">Агент v{createdTerminal.agent_version}: ссылка на загрузку пока не опубликована.</Text>
-                )}
-              </div>
-            </Space>
-          </Card>
-          )}
+          <AgentDownloads terminal={createdTerminal} />
 
           <div style={{ textAlign: "right" }}>
             <Button type="primary" onClick={handleProceedToReadiness} icon={<ArrowRightOutlined />}>
