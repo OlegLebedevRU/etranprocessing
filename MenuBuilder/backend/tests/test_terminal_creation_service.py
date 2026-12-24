@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.terminal_creation_service import (
-    DEVICE_ID_MAX,
-    DEVICE_ID_MIN,
+    create_terminal_business_record,
     generate_device_sn,
     validate_new_device_id,
 )
@@ -22,27 +25,32 @@ def test_generate_device_sn_matches_canonical_formula() -> None:
 
 
 def test_generate_device_sn_zero_pads_device_id() -> None:
-    sn = generate_device_sn(1000005)
-    assert sn.startswith("a4b1000005c")
+    sn = generate_device_sn(5)
+    assert sn.startswith("a4b0000005c")
 
 
-def test_validate_new_device_id_accepts_range_bounds() -> None:
-    validate_new_device_id(DEVICE_ID_MIN)
-    validate_new_device_id(DEVICE_ID_MAX)
+@pytest.mark.parametrize("device_id", [1, 1_000_001, 1_999_999, 2_000_000, 9_999_999])
+def test_validate_manual_device_id(device_id: int) -> None:
+    validate_new_device_id(device_id)
 
 
-def test_validate_new_device_id_rejects_out_of_range() -> None:
-    with pytest.raises(Exception) as exc:
-        validate_new_device_id(10000005)
-    assert "1000001" in str(exc.value.detail)
+@pytest.mark.parametrize("device_id", [-1, 0, 10_000_000])
+def test_reject_invalid_device_id(device_id: int) -> None:
+    with pytest.raises(HTTPException) as exc:
+        validate_new_device_id(device_id)
+    assert exc.value.status_code == 422
 
-    with pytest.raises(Exception) as exc2:
-        validate_new_device_id(1)
-    assert "1000001" in str(exc2.value.detail)
 
-    with pytest.raises(Exception) as exc3:
-        validate_new_device_id(2000000)
-    assert "1999999" in str(exc3.value.detail)
+@pytest.mark.anyio
+async def test_manual_device_id_must_be_free() -> None:
+    db = AsyncMock(spec=AsyncSession)
+    db.get.return_value = MagicMock(site_mode="classic")
+    db.execute.return_value = MagicMock()
+    db.execute.return_value.scalar_one_or_none.return_value = 42
+    with pytest.raises(HTTPException) as exc:
+        await create_terminal_business_record(db, org_id=1, device_id=5)
+    assert exc.value.status_code == 409
+    db.add.assert_not_called()
 
 
 def test_user_supplied_sn_is_not_part_of_request_model() -> None:

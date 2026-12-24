@@ -17,8 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Terminal
 from app.services.product_scope import tenant_product
 
-DEVICE_ID_MIN = 1_000_001
-DEVICE_ID_MAX = 1_999_999
+AUTO_DEVICE_ID_MIN = 1_000_001
+AUTO_DEVICE_ID_MAX = 1_999_999
 _ALLOCATE_RETRIES = 32
 
 
@@ -33,13 +33,11 @@ def generate_device_sn(device_id: int) -> str:
 
 
 def validate_new_device_id(device_id: int) -> None:
-    if device_id < DEVICE_ID_MIN or device_id > DEVICE_ID_MAX:
+    """Manual IDs must fit the seven-digit device part of the platform SN."""
+    if not 1 <= device_id <= 9_999_999:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=(
-                f"device_id must be in range {DEVICE_ID_MIN}…{DEVICE_ID_MAX} "
-                "for newly created terminals"
-            ),
+            detail="device_id must be a positive integer with at most 7 digits",
         )
 
 
@@ -47,11 +45,11 @@ async def peek_next_device_id(db: AsyncSession) -> int:
     """First free device_id in the new-terminal range (no reservation)."""
     res = await db.execute(
         select(Terminal.device_id)
-        .where(Terminal.device_id >= DEVICE_ID_MIN, Terminal.device_id <= DEVICE_ID_MAX)
+        .where(Terminal.device_id.between(AUTO_DEVICE_ID_MIN, AUTO_DEVICE_ID_MAX))
         .order_by(Terminal.device_id)
     )
     taken = set(res.scalars().all())
-    for candidate in range(DEVICE_ID_MIN, DEVICE_ID_MAX + 1):
+    for candidate in range(AUTO_DEVICE_ID_MIN, AUTO_DEVICE_ID_MAX + 1):
         if candidate not in taken:
             return candidate
     raise HTTPException(
