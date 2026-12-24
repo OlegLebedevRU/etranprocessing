@@ -1,5 +1,13 @@
 # l4media
 
+## События RTP · 2026-12-21
+
+С выпуска `84d3b09` первый RTP, устаревание, восстановление и отключение сообщает C через отдельный локальный сокет. Python обслуживает сроки аренды без регулярного чтения снимка всех подключений. [Диагностика, счётчики и pacing](../../l4media/README.md#состояние-потока) · [проверки 15 экранов и 3+3](../tasks/completed/2026-12-21-ingress-events.md).
+
+## Диагностика потоков · 2026-12-21
+
+С выпуска `fded6f6` можно включать локальный [debug для выбранных соединений](../../l4media/README.md#диагностика-одного-соединения) без перезапуска. Ключ — текущий `connection_epoch`. Снимок нужно прочитать до окончания TTL. При повторном подключении заново определите номер. Для диагностики зрителя сопоставляйте маркеры RTP со статистикой декодирования в Chrome. См. [проверку Tank 3+3 и ограничения замеров](../tasks/completed/2026-12-21-ingress-trace.md).
+
 ## Hybrid ingress · production · 2026-12-20
 
 Use [Tank](../../testtankmedia/README.md) for synthetic camera regression tests. The [three-camera WebRTC run](../tasks/completed/2026-12-20-tank-hybrid-e2e.md) includes startup timings, decoder counters, ingress delivery and resource samples.

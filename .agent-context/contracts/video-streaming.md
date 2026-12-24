@@ -1,5 +1,14 @@
 # Video streaming: control, media, signaling
 
+## Регистрация камеры по запросу · 2026-12-21
+
+IoT `c331ff3`, MenuBuilder frontend и Tank `fbb29bf`. При наличии
+`450.cameras[].enrollment_wake_v1` в gauge 84 подготовка ждёт подтверждения
+enrollment 0.5. Агент получает сигнал через CTL, портал сразу после prepare
+запрашивает readiness. Устройства без расширения сохраняют прежний цикл.
+Правила START, ввода, учёта и контракты экрана не изменены.
+[Описание стенда](../../testtankmedia/README.md) и [проверка 3+3](../tasks/completed/2026-12-21-enrollment-wake.md).
+
 ## testtankmedia · 2026-12-20
 
 [Приёмка гибридного ingress](../tasks/completed/2026-12-20-tank-hybrid-e2e.md) включает три одновременных потока, повторные старты и замеры в Chrome, на ingress и у отправителей.

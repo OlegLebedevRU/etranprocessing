@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tank · 15 независимых экранов</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:32px clamp(14px,4vw,48px) 60px;max-width:1280px;background:#f3f5f8;color:#162636;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}header{margin-bottom:28px}h1{font-size:clamp(28px,4vw,42px);letter-spacing:-.04em;margin:8px 0}h2{font-size:21px;margin:0 0 8px}p{color:#42576a;margin:.4em 0}strong{font-weight:650}small{color:#516579}section{background:white;border:1px solid #dfe5ec;border-radius:16px;padding:20px;margin-top:18px}article{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}button{background:white;border:1px solid #bbcadb;color:#213245;margin:4px 4px 4px 0;padding:8px 12px;border-radius:7px;cursor:pointer;font:inherit}button[aria-pressed=true]{background:#183655;color:white;border-color:#183655}
+svg{display:block;width:100%;margin:12px 0;font:13px system-ui}svg text{fill:#4a6074}small b{color:#115c7f;letter-spacing:.08em}table{width:100%;border-collapse:collapse;font-size:15px}th,td{padding:10px 6px;border-bottom:1px solid #e6ecf2;text-align:right}th:first-child,td:first-child{text-align:left}th{font-weight:600}a{color:#205ca1}aside{font-size:14px;color:#42576a;margin:22px 0}.scroll{overflow-x:auto}.line{display:flex;gap:16px;flex-wrap:wrap;font-size:14px}i{display:inline-block;width:11px;height:11px;margin-right:6px;border-radius:50%}summary{cursor:pointer} @media(max-width:850px){article{display:block}section{padding:12px}} @media print{body{padding:0}section{break-inside:avoid}button{display:none}}
+</style>
+<header><small><b>TANK &nbsp; / &nbsp; ПРОВЕРКА WEBRTC</b> &nbsp; &nbsp; 21 декабря 2026</small>
+<h1>15 независимых экранов Full HD</h1>
+<p>Один зритель на терминал. Chrome декодировал три экрана на ПК, Pion принимал 12 потоков на Tank. В обоих прогонах использовалась одна запись с прокруткой таблицы и движущимся видео, 15 кадров/с.</p></header>
+<section><h2>Что изменилось при распределении отправки во времени</h2>
+<p>Окна наблюдения UDP включают подключение и закрытие. В первом прогоне агент передавал весь кадр за одну запись. Во втором он ждал 3 мс между группами до 16 RTP-пакетов. Конфигурация production оставалась прежней.</p>
+<div class="scroll"><table><thead><tr><th>Показатель</th><th>Кадр целиком · 15 мин</th><th>Группы · 5 мин</th></tr></thead><tbody id="main"></tbody></table></div></section>
+<section><h2>Что увидели на ПК</h2><p>Одна точка соответствует 30 секундам. У прогонов разная длительность, вертикальная шкала общая.</p>
+<nav><button>Кадры/с</button><button>Замирания, с</button><button>Потеря пакетов, %</button></nav>
+<div class="line"><span><i style="background:#176ccb"></i>1000014</span><span><i style="background:#df661c"></i>1000015</span><span><i style="background:#008978"></i>1000016</span></div>
+<article><div><h3>Кадр целиком</h3><div id="a"></div></div><div><h3>Группы пакетов</h3><div id="b"></div></div></article>
+<small>Наведите указатель на точку для точного значения. Браузер фиксирует длительность замирания после возобновления показа.</small></section>
+<section><h2>Загрузка во время трансляций</h2><div class="scroll"><table><thead><tr><th>Средняя загрузка CPU</th><th>Кадр целиком</th><th>Группы</th></tr></thead><tbody id="cpu"></tbody></table></div>
+<p>Контейнеры измерены по cgroup относительно одного ядра. В нагрузку входят и другие запросы production. Для Tank указана вся машина, которая одновременно отправляла и принимала видео. Для Chrome приведена доля полной мощности ПК за время выборки. В первом прогоне это 430 секунд из 900.</p></section>
+<aside>Пропуск номера RTP сам по себе не подтверждает потерю кадра. Pion считает маркеры без декодирования. Chrome считает фактически декодированные кадры. Стенд не имитирует ввод и не измеряет время от клика до обновления изображения. Влияние характера нагрузки на сеть и декодирование нужно проверять отдельно для реального агента.</aside>
+<a href="2026-12-21-tank-soak.csv">Данные по 30-секундным окнам</a> &nbsp; <a href="2026-12-21-tank-soak.png">Экраны в первом прогоне</a> &nbsp; <a href="2026-12-21-tank-paced.png">Экраны во втором прогоне</a>
+<script>
+const data={"main":[["Общее окно, с","900","300"],["Получено H.264, Мбит/с","32,54","32,70"],["Переполнения UDP в Janus за прогон","15572","1"],["Переполнения в минуту просмотра группы","1038,1","0,2"],["Пропуски последовательности RTP на Tank, %","0,485","0,006"],["Потери пакетов в Chrome, %","0,49","0"],["Chrome, декодированных кадров/с на экран","13,01","15,00"],["Pion, маркеров полных кадров/с на экран","14,748","14,994"],["Замирания трёх экранов за прогон","297","7"],["Замирание в среднем на экран, с/мин","8,61","0,12"],["Пропущенные кадры Chrome","26","0"],["Минимум доступной памяти Tank, МиБ","339","358"]],"cpu":[["app1","6,88","6,91"],["camera-runtime","0,14","0,14"],["MenuBuilder","3,64","3,63"],["RabbitMQ","2,29","2,29"],["ProcessingBackend","0,82","0,8"],["Ingress","4,07","4,28"],["Janus","11,37","11,79"],["Tank · одно ядро","24,06","25,18"],["Тестовый Chrome · доля всей мощности ПК","4,14","3,47"]],"runs":[[[[12.801,14.001,14.001],[6.205,2.13,2.14],[0.388,0.236,0.042]],[[13.5,13.5,14],[3.129,3.206,2.149],[0.235,0.318,0.263]],[[11.003,13.003,14.004],[8.386,4.267,2.069],[1.08,0.402,0.208]],[[12.98,12.48,12.48],[4.154,5.208,5.273],[0.568,0.484,0.582]],[[11.452,13.021,14.523],[7.204,4.066,1.071],[0.803,0.222,0.014]],[[12.534,14,13.5],[5.297,2.307,3.259],[0.499,0.277,0.54]],[[12.03,13.996,12.497],[6.198,2.124,5.346],[1.025,0.346,0.332]],[[13.199,13.499,14.499],[3.153,3.206,1.059],[0.222,0.388,0.263]],[[11.992,14.524,12.991],[6.295,1.078,4.198],[1.025,0.014,0.582]],[[12.109,12.976,13.343],[9.112,6.826,7.395],[0.429,0.277,0.208]],[[12.998,12.965,12.265],[4.231,5.043,5.469],[0.776,0.36,0.305]],[[11.035,13.036,13.036],[8.251,4.189,4.313],[1.052,0.111,0.277]],[[12.5,14,13.534],[5.225,2.079,3.212],[0.692,0.429,0.512]],[[13.501,14.001,15.001],[3.218,2.125,0],[0.776,0.554,0]],[[14.5,13.5,12],[1.069,3.205,6.159],[0.028,0.388,0.859]],[[12.967,13.001,13.001],[4.227,4.217,4.229],[0.485,0.471,0.402]],[[12.503,12.003,13.503],[5.298,6.464,3.157],[0.845,0.818,0.443]],[[13.5,14,13],[3.148,2.142,4.176],[0.595,0.485,0.097]],[[10.731,12.498,12.498],[5.284,5.194,5.269],[0.914,0.512,0.845]],[[11.996,13.996,12.496],[8.289,2.155,5.396],[0.956,0.277,0.402]],[[13.005,13.505,13.505],[5.141,3.201,3.234],[0.789,0.36,0.471]],[[11.299,14.499,13.999],[8.339,1.08,2.156],[1.122,0.014,0.111]],[[12.001,12.501,12.001],[6.293,5.292,6.217],[0.36,0.818,1.122]],[[11.503,14.003,13.503],[7.425,2.142,3.224],[0.803,0.097,0.388]],[[11.996,12.996,13.496],[6.213,4.3,3.22],[0.928,0.636,0.346]],[[12.501,13.001,13.501],[5.202,4.186,3.151],[0.928,0.249,0.402]],[[14.001,12.501,12.501],[2.127,5.219,5.268],[0.125,0.859,0.706]],[[11.001,14.502,12.502],[8.13,1.079,5.285],[1.274,0.083,0.679]],[[11.697,12.997,12.997],[6.346,4.129,4.204],[0.928,0.415,0.554]],[[13.801,13.001,13.002],[3.139,4.262,4.228],[0.042,0.25,0.277]]],[[[14.968,15.001,15.001],[0,0,0],[0,0,0]],[[15.028,14.995,14.995],[0,0,0],[0,0,0]],[[15.001,15.001,15.001],[0,0,0],[0,0,0]],[[14.999,14.999,14.999],[0,0,0],[0,0,0]],[[14.972,15.006,15.006],[0,0,0],[0,0,0]],[[15,15,15],[0.548,0.537,0.776],[0,0,0]],[[15.033,15,15],[0,0,0],[0,0,0]],[[15.001,15.001,15.001],[0,0,0],[0,0,0]],[[14.962,14.995,14.995],[0,0,0],[0,0,0]],[[15.005,15.004,15.004],[0,0,0],[0,0,0]]]]};
+for (const name of ["main","cpu"])document.getElementById(name).innerHTML=data[name].map(row=>"<tr>"+row.map(v=>"<td>"+v+"</td>").join("")+"</tr>").join("");
+const colors=["#176ccb","#df661c","#008978"];
+function render(field){
+ document.querySelectorAll("nav button").forEach((el,i)=>el.setAttribute("aria-pressed",i===field));
+ let top=Math.max(...data.runs.flatMap(r=>r.flatMap(d=>d[field])));
+ const lo=field===0?Math.max(0,Math.floor(Math.min(...data.runs.flatMap(r=>r.flatMap(d=>d[field]))))-1):0;
+ top=field===0?16:Math.max(.5,Math.ceil(top*2)/2);
+ data.runs.forEach((run,index)=>{
+  const X=i=>42+(i+.5)*460/run.length,Y=v=>212-190*(v-lo)/(top-lo);
+  let svg='<svg viewBox="0 0 518 255" role="img">';
+  for(let n=0;n<5;n++){
+   const v=lo+(top-lo)*n/4,y=Y(v);
+   svg+='<text x="35" y="'+(y+5)+'" text-anchor="end">'+(+v.toFixed(2))+'</text><path d="M42 '+y+'h460" stroke="#dbe4ed"/>';
+  }
+  for(let n=0;n<=5;n++)svg+='<text x="'+(42+92*n)+'" y="235" text-anchor="middle">'+(run.length*n/10)+'</text>';
+  svg+='<text x="482" y="251">мин</text>';
+  colors.forEach((color,j)=>{
+   const pts=run.map((d,i)=>[X(i),Y(d[field][j]),d[field][j]]);
+   svg+='<polyline fill="none" stroke="'+color+'" stroke-width="2" points="'+pts.map(([x,y])=>x+','+y).join(" ")+'"/>';
+   svg+=pts.map(([x,y,v],i)=>'<circle cx="'+x+'" cy="'+y+'" r="3" fill="'+color+'"><title>'+(1000014+j)+' · '+((i+1)/2)+' мин · '+v+'</title></circle>').join("");
+  })
+  document.getElementById(index?"b":"a").innerHTML=svg+'</svg>';
+ })
+}
+document.querySelectorAll("nav button").forEach((b,i)=>b.onclick=()=>render(i));render(0);
+</script></html>
