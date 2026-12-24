@@ -43,22 +43,22 @@
   .camera-picker .dw-tools {gap:3px}
   .camera-picker header {padding:8px;gap:4px}
 }
-.camera-toolbar.video-toolbar { background:#142436; border-color:#2b4054; color:#e3edf6; gap: 6px; padding: 4px 6px; min-height: 42px; flex-wrap: nowrap; border-radius: 7px; }
-.camera-toolbar .video-toolbar-context { flex: 0 1 auto; gap: 6px; min-width: 0; }
-.camera-toolbar .video-terminal-label { max-width: 170px; font-size: 12px; }
-.camera-toolbar .video-toolbar-actions { gap: 4px; flex-wrap: nowrap; min-width: 0; }
-.camera-toolbar .ant-btn { font-size: 12px; }
-.camera-toolbar .video-terminal-label { color:#e3edf6 }
-.camera-toolbar .ant-btn:not(.ant-btn-primary) { color:#e3edf6; background:#1b3247; border-color:#345068; box-shadow:none }
-.camera-toolbar .ant-btn:not(.ant-btn-primary):enabled:hover { background:#223d50; color:#77e2c2; border-color:#77e2c2 }
-.camera-toolbar .ant-btn-primary:not(.ant-btn-dangerous):enabled { background:#68e0bc; color:#052928; border-color:transparent; box-shadow:none }
-.camera-toolbar .ant-btn:disabled { background:#1b3042; color:#91a7bc; border-color:#2b4054 }
-.camera-toolbar .video-stream-status:not(.live,.waiting,.failed) { background:#0b1521; color:#bcd0df }
-.camera-toolbar .video-stream-status.live { background:#153736; color:#77e2c2 }
-.camera-toolbar .video-stream-status.waiting { background:#392e22; color:#ffdaaf }
-.camera-toolbar .video-stream-status { cursor: pointer; border: 0; font-family: inherit; padding: 6px 8px; max-width: 155px; overflow: hidden; text-overflow: ellipsis; }
-.camera-toolbar .video-stream-status.failed { color: #cf1322; background: #fff1f0; }
-.camera-toolbar .video-stream-status.failed .video-status-dot { background: #cf1322; }
+.media-toolbar.video-toolbar { background:#142436; border-color:#2b4054; color:#e3edf6; gap: 6px; padding: 4px 6px; min-height: 42px; flex-wrap: nowrap; border-radius: 7px; }
+.media-toolbar .video-toolbar-context { flex: 0 1 auto; gap: 6px; min-width: 0; }
+.media-toolbar .video-terminal-label { max-width: 170px; font-size: 12px; }
+.media-toolbar .video-toolbar-actions { gap: 4px; flex-wrap: nowrap; min-width: 0; }
+.media-toolbar .ant-btn { font-size: 12px; }
+.media-toolbar .video-terminal-label { color:#e3edf6 }
+.media-toolbar .ant-btn:not(.ant-btn-primary) { color:#e3edf6; background:#1b3247; border-color:#345068; box-shadow:none }
+.media-toolbar .ant-btn:not(.ant-btn-primary):enabled:hover { background:#223d50; color:#77e2c2; border-color:#77e2c2 }
+.media-toolbar .ant-btn-primary:not(.ant-btn-dangerous):enabled { background:#68e0bc; color:#052928; border-color:transparent; box-shadow:none }
+.media-toolbar .ant-btn:disabled { background:#1b3042; color:#91a7bc; border-color:#2b4054 }
+.media-toolbar .video-stream-status:not(.live,.waiting,.failed) { background:#0b1521; color:#bcd0df }
+.media-toolbar .video-stream-status.live { background:#153736; color:#77e2c2 }
+.media-toolbar .video-stream-status.waiting { background:#392e22; color:#ffdaaf }
+.media-toolbar .video-stream-status { cursor: pointer; border: 0; font-family: inherit; padding: 6px 8px; max-width: 155px; overflow: hidden; text-overflow: ellipsis; }
+.media-toolbar .video-stream-status.failed { color: #cf1322; background: #fff1f0; }
+.media-toolbar .video-stream-status.failed .video-status-dot { background: #cf1322; }
 .camera-tools { display: inline-flex; gap: 4px; align-items: center; }
 .camera-status-content { width: min(340px, calc(100vw - 48px)); max-height: min(560px, 75dvh); overflow-y: auto; font-size: 12px; }
 .camera-status-content .ant-descriptions-item { padding-bottom: 5px !important; }
@@ -67,20 +67,71 @@
 .camera-control-panel .ant-alert { padding: 6px 10px; font-size: 12px; }
 .camera-control-panel .ant-descriptions-item { padding-bottom: 5px !important; }
 .camera-status-metrics { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--ant-color-border-secondary, #eee); }
-@media (max-width: 850px) {
-  .camera-toolbar .video-toolbar-context { flex: 0 1 auto; }
-  .camera-toolbar .video-terminal-label { max-width: 90px; }
-  .camera-toolbar .camera-tool-label { display: none; }
+.video-browser { display:flex; align-items:flex-start; gap:8px; }
+.video-browser main { flex:1; min-width:0; container:viewer / inline-size; }
+.screen-tree, .screen-sources, .media-view {
+  box-sizing:border-box; color:#e3edf6; background:#09131e; border:1px solid #2a3d50;
+  border-radius:14px; font:14px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums;
 }
-@media (max-width: 520px) {
-  .camera-toolbar .video-terminal-label { display: none; }
-  .camera-toolbar .video-toolbar-context { flex-basis: auto; }
-  .camera-toolbar .video-toolbar-actions { margin-left: auto; gap: 2px; }
-  .camera-toolbar .video-stream-status { max-width: 95px; padding: 6px 4px; font-size: 11px; }
-  .camera-toolbar .camera-picker-label, .camera-toolbar .camera-play-label { display: none; }
-  .camera-toolbar .video-stream-status [role="status"] { display: none; }
+.screen-tree, .screen-sources {height:calc(100dvh - 128px); min-height:420px; overflow:auto; scrollbar-color:#345068 transparent}
+.screen-tree {width:clamp(188px,20%,296px); background:#0f1d2b; padding:0 10px 12px}
+.screen-tree header, .screen-sources header, .screen-tree label {display:flex; align-items:center; gap:10px}
+.screen-tree header {padding:15px 6px; font-size:15px; font-weight:650}
+.screen-tree header .anticon, .screen-source-list .anticon {color:#68e0bc}
+.screen-tree header>span:last-child {margin-left:auto; color:#a1b5c8; font-size:12px}
+.screen-tree label {padding:0 10px; background:#09131e; border:1px solid #354c62; border-radius:8px; margin-bottom:12px; color:#a1b5c8}
+.screen-tree input {min-width:0; width:100%; padding:9px 0; color:white; background:none; border:0}
+.screen-tree input::placeholder {color:#a1b5c8}
+.screen-tree .ant-tree {color:#d7e5ef; background:none; font-size:13px}
+.screen-tree .ant-tree-treenode {border-radius:8px; align-items:center; padding:4px 0}
+.screen-tree .ant-tree .ant-tree-node-content-wrapper {padding:4px; white-space:normal; overflow-wrap:anywhere}
+.screen-tree .ant-tree .ant-tree-node-content-wrapper:hover, .screen-tree .ant-tree-switcher:hover {color:#68e0bc; background:#1b3343}
+.screen-tree .ant-tree .ant-tree-treenode-selected, .screen-tree .ant-tree .ant-tree-node-selected {background:#153736; color:#77e2c2}
+.screen-tree .ant-tree-treenode-disabled .ant-tree-node-content-wrapper {color:#9baec1}
+.screen-sources header {padding:10px 14px; flex-wrap:wrap; background:#101f2e; border-bottom:1px solid #2a3d50}
+.screen-sources header strong {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.screen-sources button, .screen-tree-toggle {display:inline-flex; align-items:center; justify-content:center; gap:8px;
+  background:#1b3247; color:#e3edf6; border:1px solid #345068; border-radius:8px; padding:7px 10px; cursor:pointer; font:inherit}
+.screen-sources button:disabled {opacity:.55; cursor:default}
+.screen-sources .screen-accent {background:#68e0bc; color:#052928; margin-left:auto; font-weight:650}
+.screen-sources section {padding:clamp(14px,3vw,30px)}
+.screen-sources h3 {margin:0; color:#edf5fc; font-size:19px}
+.screen-sources p, .screen-source-list small {color:#a1b5c8; display:block; margin:4px 0}
+.screen-source-list {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr)); gap:12px; margin-top:20px}
+.screen-source-list button {padding:18px 14px; gap:14px; background:#132334; border-radius:12px; text-align:left}
+.screen-source-list button>span:nth-child(2) {flex:1; overflow-wrap:anywhere}
+.screen-source-list .anticon {font-size:20px}
+.screen-sources button:enabled:hover, .screen-tree-toggle:hover {color:#77e2c2; background:#223d50; border-color:#68e0bc}
+.screen-sources>.ant-btn {margin:0 clamp(14px,3vw,30px)}
+.media-view {padding:4px; background:#09131e; overflow:hidden}
+.media-view .media-toolbar {margin-bottom:4px; border-radius:10px}
+.media-toolbar .video-terminal-label {overflow:hidden; text-overflow:ellipsis; color:#e3edf6; background:none; border:none;
+  text-align:left; font:inherit; font-size:12px; padding:0; cursor:pointer}
+.media-toolbar .video-terminal-label small {display:block; overflow:hidden; text-overflow:ellipsis; color:#a1b5c8}
+.media-toolbar .video-terminal-label:enabled:hover {color:#68e0bc}
+.media-toolbar .video-terminal-label:disabled {cursor:default}
+.video-input-tools {display:flex; align-items:center; gap:6px; color:#c6d6e5}
+.media-toolbar .video-toolbar-context {flex:1}
+.media-toolbar .screen-tree-toggle {flex:none; padding:7px}
+@container viewer (width < 940px) {
+  .media-toolbar .camera-tool-label, .media-toolbar .camera-picker-label {display:none}
+  .media-toolbar .ant-btn {padding-inline:9px}
 }
-.video-browser { display: flex; align-items: flex-start; gap: 12px; }
-.video-browser aside { width: min(30%, 310px); max-height: 78dvh; overflow: auto; }
-.video-browser main { flex: 1; min-width: 0; }
-.video-browser nav { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+@container viewer (width < 710px) {
+  .media-toolbar .camera-play-label, .media-toolbar .video-terminal-label small {display:none}
+  .media-toolbar .video-toolbar-actions, .video-input-tools {gap:3px}
+  .media-toolbar .ant-btn, .media-toolbar .screen-tree-toggle {padding-inline:5px; gap:0; min-width:29px}
+  .media-toolbar .camera-tools .anticon-down {display:none}
+  .media-toolbar .video-stream-status {padding:6px 4px; font-size:11px}
+}
+@container viewer (width < 540px) {
+  .media-toolbar .video-terminal-label, .video-input-tools>span[tabindex], .media-toolbar .video-stream-status [role="status"] {display:none}
+  .media-toolbar .video-toolbar-context {flex:0 0 auto; gap:2px}
+  .media-toolbar .video-toolbar-actions, .media-toolbar .camera-tools, .video-input-tools {gap:2px}
+  .media-toolbar .ant-btn, .media-toolbar .screen-tree-toggle {width:28px; min-width:28px; padding-inline:0}
+  .media-toolbar.video-toolbar {padding-inline:3px; gap:2px}
+}
+@container viewer (width < 335px) {
+  .media-toolbar .video-stream-status .video-status-dot {display:none}
+  .media-toolbar .ant-btn, .media-toolbar .screen-tree-toggle {width:26px; min-width:26px}
+}

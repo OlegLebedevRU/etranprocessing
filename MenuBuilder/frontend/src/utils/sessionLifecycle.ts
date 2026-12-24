@@ -59,7 +59,12 @@ export class SessionLifecycleCoordinator {
   private readonly maxConsecutiveFailures = 3;
   private readonly defaultIntervalMs = 5000;
 
-  constructor(private readonly callbacks: SessionCallbacks) {}
+  constructor(private callbacks: SessionCallbacks) {}
+
+  // Ownership changes without resetting the renewal deadline, quota or epoch.
+  setCallbacks(callbacks: SessionCallbacks) {
+    this.callbacks = callbacks;
+  }
 
   /**
    * Current generation/epoch number. Incremented on each session start or stop.
@@ -114,7 +119,7 @@ export class SessionLifecycleCoordinator {
    * Safely stops the session, cancels timers, invalidates the generation,
    * and executes a single release request for the lease.
    */
-  public async stopSession(reason = "normal"): Promise<void> {
+  public async stopSession(reason = "normal", release = this.callbacks.onReleaseRequest): Promise<void> {
     if (!this.currentSession && !this.renewal) {
       return;
     }
@@ -137,7 +142,7 @@ export class SessionLifecycleCoordinator {
         if (sessionToRelease.publisherOwned === false) {
           await this.callbacks.onReleaseRequest(sessionToRelease.deviceId, sessionToRelease.leaseId, false);
         } else {
-          await this.callbacks.onReleaseRequest(sessionToRelease.deviceId, sessionToRelease.leaseId);
+          await release(sessionToRelease.deviceId, sessionToRelease.leaseId);
         }
       } catch (err) {
         // Safe logging without credentials
@@ -152,21 +157,16 @@ export class SessionLifecycleCoordinator {
    * Detaches input control (e.g. operator toggled control off) WITHOUT
    * destroying the underlying stream lease.
    */
-  public async detachInput(): Promise<void> {
-    if (!this.currentSession || this.isTearingDown || this.currentSession.publisherOwned === false) {
-      return;
+  public async detachInput(): Promise<boolean> {
+    const session = this.currentSession;
+    if (!session || this.isTearingDown || session.publisherOwned === false || !this.callbacks.onScopeChangeRequest)
+      return false;
+    try {
+      await this.callbacks.onScopeChangeRequest(session.deviceId, "stream", session.leaseId, session.streamInstanceId);
+      return this.currentSession === session;
+    } catch {
+      return false;
     }
-
-    // If scope downgrade is supported by BFF, notify it
-    if (this.callbacks.onScopeChangeRequest) {
-      try {
-        const { deviceId, leaseId, streamInstanceId } = this.currentSession;
-        await this.callbacks.onScopeChangeRequest(deviceId, "stream", leaseId, streamInstanceId);
-      } catch (err) {
-        console.warn(`[SessionLifecycle gen=${this.generation}] Scope downgrade warning:`, err);
-      }
-    }
-    // Note: this.currentSession remains intact and keepalive continues ticking!
   }
 
   /**

@@ -94,7 +94,17 @@ async def lifecycle(admission, monkeypatch):
             }
         )
         if path.endswith("/status"):
-            return httpx.Response(200, json=status)
+            return httpx.Response(
+                200,
+                json={
+                    **status,
+                    "lease": {
+                        k: v for k, v in lease.items() if k != "owner_session_id"
+                    },
+                }
+                if getattr(protocol, "limited", False)
+                else status,
+            )
         if path.endswith(("/video-state", "/video-lease", "/video-stop")):
             if protocol.record == "desktop":
                 assert not any(k.startswith("x-l4-camera-") for k in request.headers)
@@ -214,6 +224,52 @@ async def test_native_usb_presence_uses_stored_camera_bundle(lifecycle, action, 
     if action == "keepalive":
         assert any(r["path"].endswith("/keepalive") for r in value.seen)
         assert any(r["path"].endswith("/sessions/renew") for r in value.seen)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "case", ["publisher", "other", "console", "pending", "different_epoch"]
+)
+async def test_pagehide_release(lifecycle, monkeypatch, case):
+    value = lifecycle
+    lease_id = value.args["lease_id"]
+    value.protocol.limited = case == "publisher"
+    value.session.provider_lease_id = lease_id
+    user = dict(value.user, role_id=3)
+    if case == "other":
+        user["session_id"] = "other"
+    elif case == "console":
+        value.session.session_type = "console"
+        value.session.provider_session_id = lease_id
+    elif case == "pending":
+        value.repository.get_active_session_by_terminal_id.return_value = None
+    elif case == "different_epoch":
+        value.status["lease"]["stream_instance_id"] = str(uuid4())
+
+    async def release(**kwargs):
+        assert kwargs["lease_id"] == lease_id
+        value.seen.append({"path": "/release"})
+
+    monkeypatch.setattr(video_control.iot_client, "remote_input_release", release)
+    request = video_control.release_device_control_lease(
+        4623, lease_id, False, user, AsyncMock()
+    )
+    if case == "other":
+        with pytest.raises(HTTPException) as error:
+            await request
+        assert error.value.status_code == 403
+    else:
+        await request
+    actions = [item["path"].split("/")[-1] for item in value.seen]
+    if case == "publisher":
+        assert actions[-3:] == ["video-stop", "stop", "release"]
+        assert (
+            value.seen[-2]["body"]["stream_instance_id"]
+            == value.session.provider_session_id
+        )
+    else:
+        assert not {"video-stop", "stop"}.intersection(actions)
+        assert ("release" in actions) == (case != "other")
 
 
 @pytest.mark.anyio

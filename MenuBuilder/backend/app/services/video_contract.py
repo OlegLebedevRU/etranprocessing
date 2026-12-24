@@ -35,6 +35,7 @@ from app.services.iot_client import IotPlatformClient
 from app.services.media_orchestrator_client import (
     MediaOrchestratorClient,
     MediaOrchestratorError,
+    MediaSessionConflictError,
     media_lease_deadline,
 )
 
@@ -443,6 +444,14 @@ class MediaSession:
             **options,
         )
 
+    async def publisher_status(self, status: dict) -> dict:
+        if (status.get("lease") or {}).get("owner_session_id"):
+            return status
+        lease = await self.control("lease")
+        if lease.get("sn") != self.sn or str(lease.get("lease_id")) != self.lease_id:
+            raise HTTPException(409, detail={"code": "lease_mismatch"})
+        return dict(status, lease=lease)
+
     def identity(self, stream_id: str, descriptor: dict) -> dict:
         return media_identity(self.sn, self.lease_id, stream_id, descriptor)
 
@@ -516,11 +525,21 @@ class MediaSession:
             "resolved_codec": descriptor["tracks"][0]["codec"],
             "state": "running",
         }
+        # A rejected allocation never belonged to us. Only compensate an
+        # ambiguous transport result or a route we actually obtained.
+        try:
+            response = await self.media.video_v2("start", request)
+        except MediaSessionConflictError as exc:
+            raise HTTPException(409, detail={"code": "media_route_busy"}) from exc
+        except MediaOrchestratorError as exc:
+            await self.compensate(identity, "partial_start_failed", None)
+            raise HTTPException(503, detail={"code": "server_unavailable"}) from exc
+        except Exception, asyncio.CancelledError:
+            await self.compensate(identity, "partial_start_failed", None)
+            raise
         attempted = None
         try:
-            media = validate_video(
-                "media_response", await self.media.video_v2("start", request)
-            )
+            media = validate_video("media_response", response)
             verify_media_response(media, identity, descriptor)
             if (
                 media["operation_id"] != operation_id
@@ -833,14 +852,8 @@ class VideoContractOrchestrator:
         quality_writer_key: str | None = None,
     ) -> dict[str, Any] | None:
         observed_at_ms = int(time.time() * 1000)
-        if not (status.get("lease") or {}).get("owner_session_id"):
-            lease = await self.iot.remote_video_v2(
-                sn, "lease", lease_id=lease_id, org_id=org_id, user=user
-            )
-            if lease.get("sn") != sn or str(lease.get("lease_id")) != lease_id:
-                raise HTTPException(409, detail={"code": "lease_mismatch"})
-            status = dict(status, lease=lease)
         session = MediaSession(self.iot, self.media, sn, lease_id, org_id, user)
+        status = await session.publisher_status(status)
         deadline = verify_publisher_lease(status, lease_id, user)
         stream = (status.get("agent") or {}).get("stream") or {}
         if stream.get("state") in ("running", "starting", "restarting"):

@@ -112,7 +112,10 @@ describe("SessionLifecycleCoordinator & Reproduction Tests", () => {
     expect(keepaliveMock).toHaveBeenLastCalledWith(773, "lease-773-abc", expect.any(AbortSignal));
 
     // 2. Operator disables remote input (detach input)
-    await coordinator.detachInput();
+    scopeMock.mockRejectedValueOnce(new Error("network"));
+    expect(await coordinator.detachInput()).toBe(false);
+    expect(coordinator.isActive).toBe(true);
+    expect(await coordinator.detachInput()).toBe(true);
 
     // Verify lease was NOT released!
     expect(releaseMock).not.toHaveBeenCalled();

@@ -99,11 +99,11 @@ export const RemoteControlPanel: React.FC<RemoteControlPanelProps> = ({
   if (compact) {
     const agentHint = isAgentOnline ? "Агент на связи" : "Агент офлайн";
     const screenHint = !isAgentOnline ? "Состояние экрана неизвестно" : isDesktopAvailable ? "Экран доступен" : "Экран заблокирован или недоступен";
-    return <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+    return <div className="video-input-tools">
       <Tooltip title={agentHint}><span tabIndex={0} aria-label={agentHint} style={{ color: isAgentOnline ? token.colorSuccess : token.colorTextTertiary }}><ApiOutlined /></span></Tooltip>
       <Tooltip title={screenHint}><span tabIndex={0} aria-label={screenHint} style={{ color: !isAgentOnline ? token.colorTextTertiary : isDesktopAvailable ? token.colorSuccess : token.colorWarning }}>{!isAgentOnline ? <QuestionCircleOutlined /> : isDesktopAvailable ? <DesktopOutlined /> : <LockOutlined />}</span></Tooltip>
       <Tooltip title={isControlActive ? "Управление мышью активно. Нажмите, чтобы отключить." : disabledReason || "Включить управление мышью"}>
-        <span><Button aria-label={isControlActive ? "Отключить управление" : "Включить управление"} type={isControlActive ? "primary" : "default"} disabled={!isControlActive && !canEnable} loading={isAcquiring} icon={<DesktopOutlined />} onClick={isControlActive ? onDisableControl : onEnableControl}>Мышь</Button></span>
+        <span><Button aria-label={isControlActive ? "Отключить управление" : "Включить управление"} type={isControlActive ? "primary" : "default"} disabled={!isControlActive && !canEnable} loading={isAcquiring} icon={<DesktopOutlined />} onClick={isControlActive ? onDisableControl : onEnableControl}><span className="camera-play-label">Мышь</span></Button></span>
       </Tooltip>
       <Popover trigger="click" placement="bottomRight" content={<div style={{ maxWidth: 420 }}><RemoteControlPanel
         rcStatus={rcStatus} presence={presence} lease={lease} busyOwner={busyOwner}

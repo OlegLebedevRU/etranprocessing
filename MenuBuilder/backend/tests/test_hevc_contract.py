@@ -307,6 +307,26 @@ async def test_start_reads_publisher_context_without_changing_legacy_status(cont
 
 
 @pytest.mark.anyio
+async def test_busy_route_is_not_ours_to_compensate(context):
+    from app.services.media_orchestrator_client import MediaSessionConflictError
+
+    service, args, trace, _ = context
+    original = service.media.video_v2.side_effect
+
+    async def busy(action, payload=None):
+        if action == "start":
+            raise MediaSessionConflictError()
+        return await original(action, payload)
+
+    service.media.video_v2.side_effect = busy
+    with pytest.raises(HTTPException) as error:
+        await service.start(**args)
+    assert error.value.status_code == 409
+    assert error.value.detail == {"code": "media_route_busy"}
+    assert not any(action in ("start", "stop") for _, action, _ in trace)
+
+
+@pytest.mark.anyio
 async def test_prepare_before_exact_ready(context):
     service, args, trace, _ = context
     result = await service.start(**args)

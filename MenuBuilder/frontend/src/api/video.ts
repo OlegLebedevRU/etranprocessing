@@ -211,10 +211,6 @@ export interface StreamStartResponse {
   state?: string;
 }
 
-export interface StreamStopResponse {
-  result: "stopped" | "already_stopped" | string;
-}
-
 export interface ClickResult {
   command_id?: string;
   client_ref?: string;
@@ -397,21 +393,6 @@ export async function startDeviceStream(
     // No auth interceptor replay after an ambiguous accepted camera/desktop START.
     { _retry: true, timeout: payload.mode === "desktop" ? 120000 : 40000,
       ...(qualityWriterKey ? { headers: { "X-Video-Quality-Writer": qualityWriterKey } } : {}) } as AxiosRequestConfig
-  );
-  return data;
-}
-
-export async function stopDeviceStream(
-  deviceId: number,
-  leaseId?: string,
-  destroyMountpoint = false
-): Promise<StreamStopResponse> {
-  const { data } = await client.post<StreamStopResponse>(
-    `/v1/video/devices/${deviceId}/stream/stop`,
-    {
-      ...(leaseId ? { lease_id: leaseId } : {}),
-      destroy_mountpoint: destroyMountpoint,
-    }
   );
   return data;
 }

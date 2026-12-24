@@ -6,18 +6,14 @@ import { useNavigate, useSearchParams } from "react-router";
 import { linkedDevice } from "../utils/deviceSelection";
 import {
   Alert,
-  Button,
-  Card,
   Tree,
-  Table,
-  Input,
-  Empty,
+  Spin,
   Grid,
   message,
-  Typography,
 } from "antd";
-import { AppstoreOutlined, DesktopOutlined, VideoCameraOutlined } from "@ant-design/icons";
-import { VideoWall } from "../components/video/VideoWall";
+import { AppstoreOutlined, DesktopOutlined, MenuFoldOutlined, MenuUnfoldOutlined, SearchOutlined, PlayCircleOutlined, VideoCameraOutlined } from "@ant-design/icons";
+import { WallStream } from "../utils/wallStream";
+import { VideoWall, type WallEntry } from "../components/video/VideoWall";
 import { acquirePublisher, janusTarget, releaseOnPageHide, releasePublisher } from "../utils/videoPublisher";
 import type { DeviceListItem } from "../api/devices";
 import { loadDeviceDirectory } from "../api/deviceDirectory";
@@ -40,14 +36,13 @@ import { JanusStreamingClient } from "../api/janusClient";
 import { useSession } from "../session/SessionContext";
 import { useRemoteControl } from "../hooks/useRemoteControl";
 import { useDesktopQuality } from "../hooks/useDesktopQuality";
-import { StreamQualityOverlay } from "../components/video/StreamQualityOverlay";
+import { StreamQualityDetails } from "../components/video/StreamQualityDetails";
 import { hasPermission, PERMISSION_VIDEO_VIEW } from "../utils/permissions";
 
 // Новые переработанные UX/UI компоненты
-import { CameraPicker } from "../components/video/CameraPicker";
+import { MediaPicker } from "../components/video/MediaPicker";
 import { getCameraName, getDisplayName } from "../components/video/SourceSelector";
 import { VideoToolbar } from "../components/video/VideoToolbar";
-import { ProxyHelp } from "../components/video/ProxyHelp";
 import { VideoPlayerScreen } from "../components/video/VideoPlayerScreen";
 import type { StreamStage } from "../components/video/StreamControls";
 import RefusalReasonCard from "../components/RefusalReasonCard";
@@ -57,7 +52,6 @@ import { prepareCameraPublisher } from "../utils/cameraAdmission";
 import { isVideoSessionConflict, videoErrorMessage } from "../utils/videoErrors";
 
 
-const { Text } = Typography;
 
 /**
  * Преобразование ошибок терминала и бэкенда в понятные сообщения на русском языке
@@ -191,7 +185,10 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   const [loadingDevices, setLoadingDevices] = useState<boolean>(true);
   const selectedDevice = useMemo(() => linkedDevice(devices, searchParams) ?? null, [devices, searchParams]);
   const [cameraSettingsBusy, setCameraSettingsBusy] = useState(false);
-  const [showCameraStats, setShowCameraStats] = useState(false);
+  const pendingWall = useRef<WallEntry | null>(null);
+  const inputLease = useRef<string | null>(null);
+  const [pointerPaused, setPointerPaused] = useState(false);
+  const [geometryKnown, setGeometryKnown] = useState(true);
 
   const [treeVisible, setTreeVisible] = useState(true);
   const [query, setQuery] = useState("");
@@ -300,18 +297,21 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
     setActiveStream(null);
     setActiveLeaseId(null);
     leaseRef.current = null;
+    inputLease.current = null;
+    setPointerPaused(false);
   }, []);
 
   // Координатор сессии управляет generation/эпохами, keepalive и событиями терминала
-  const coordinatorRef = useRef<SessionLifecycleCoordinator>(
-    new SessionLifecycleCoordinator({
+  const createCoordinator = () => new SessionLifecycleCoordinator({
       onKeepaliveRequest: async (deviceId, leaseId, signal) => {
         rcRef.current.inputHeartbeat(leaseId);
         await keepaliveControlLease(deviceId, leaseId, signal);
       },
       onReleaseRequest: releasePublisher,
       onScopeChangeRequest: async (deviceId, scope, leaseId, stream) => {
-        await changeControlScope(deviceId, scope, leaseId, stream);
+        const result = await changeControlScope(deviceId, scope, leaseId, stream);
+        if (result.lease_id !== leaseId || result.scope !== scope) throw new Error("Unconfirmed scope");
+        if (inputLease.current === leaseId) inputLease.current = null;
       },
       onSessionTerminated: (reason, details) => {
         terminalFailureRef.current = details?.code === "failed";
@@ -329,8 +329,8 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         setStreamStage("failed");
         clearPlayer();
       },
-    })
-  );
+    });
+  const [coordinatorRef] = useState(() => ({ current: createCoordinator() }));
 
   const streamId = activeStream?.stream_instance_id;
   const monitor = useMemo(() => new VideoReceiveMonitor(), [streamId]);
@@ -851,10 +851,11 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
 
   // Переключение режима удалённого управления
   const handleToggleControl = async () => {
+    if (selectionPending.current) return;
     if (rc.status === "active") {
       await rc.disable("operator_manual");
-      await coordinatorRef.current.detachInput();
-      message.info("Удалённое управление отключено");
+      if (await coordinatorRef.current.detachInput()) message.info("Удалённое управление отключено");
+      else message.warning("Ввод отключён локально. Сервер не подтвердил переход к просмотру.");
     } else {
       if (activeStream?.mode === "usb-camera") {
         message.warning("Управление мышью недоступно в режиме трансляции камеры");
@@ -872,6 +873,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
         return;
       }
       try {
+        inputLease.current = activeLeaseId;
         if (await rc.enable()) {
           message.success("Управление активировано");
         }
@@ -884,17 +886,23 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   // Очистка при размонтировании
   useEffect(() => {
     const handleUnload = () => {
+      pendingWall.current?.stream.pageHide();
       const cur = leaseRef.current;
       if (!cur) return;
       leaseRef.current = null;
-      releaseOnPageHide(cur.deviceId, cur.id);
+      if (coordinatorRef.current.session?.leaseId === cur.id) {
+        void coordinatorRef.current.stopSession("pagehide", releaseOnPageHide);
+      } else void releaseOnPageHide(cur.deviceId, cur.id);
+      clearPlayer();
+      setStreamStage("idle");
     };
     window.addEventListener("pagehide", handleUnload);
 
     return () => {
 
       window.removeEventListener("pagehide", handleUnload);
-      stopSessionRef.current();
+      void pendingWall.current?.stream.close();
+      void stopSessionRef.current();
     };
   }, []);
 
@@ -1032,16 +1040,70 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
   const showPlayer = selectedDevice && (cameraOnly ? !cameraCatalog : !!openedSource);
   const mayOpenWall = canView && isOperator;
   if (mayOpenWall && searchParams.get("wall") === "1" && !searchParams.has("device_id") && !searchParams.has("sn")) {
-    return <VideoWall camera={cameraOnly} org={orgId} devices={visibleDevices} names={terminalNames} addresses={terminalAddresses}
+    return <VideoWall handoff={pendingWall} camera={cameraOnly} org={orgId} devices={visibleDevices} names={terminalNames} addresses={terminalAddresses}
       loading={loadingDevices} refresh={loadDevices} query={query} onQuery={setQuery}
       mobile={isMobile} exit={() => setSearchParams({}, { replace: true })} />;
   }
-  const openWall = () => { if (!busy && !isSessionActive && !openedSource && mayOpenWall) setSearchParams({ wall: "1" }); };
-  const search = <Input.Search allowClear placeholder="Номер, название или адрес" value={query} onChange={e => setQuery(e.target.value)} />;
+  const wallBusy = busy || rc.status === "acquiring" || (isSessionActive && !coordinatedSession);
+  const openWall = async () => {
+    if (!mayOpenWall || wallBusy || selectionPending.current || pendingWall.current) return;
+    selectionPending.current = true;
+    try {
+      const coordinator = coordinatorRef.current;
+      const session = coordinator.session;
+      if (isSessionActive || session) {
+        const client = janusClientRef.current;
+        if (!client || !session?.streamInstanceId || session.publisherOwned === false ||
+            !selectedDevice || selectedDevice.device_id !== session.deviceId ||
+            session.leaseId !== leaseRef.current?.id || !selectedSourceKey || startAttemptRef.current) {
+          message.info("Дождитесь завершения подключения");
+          return;
+        }
+        if (inputLease.current === session.leaseId || rcRef.current.status === "active" || rcRef.current.lease) {
+          await rcRef.current.disable("wall");
+          if (!await coordinator.detachInput()) {
+            message.warning("Сервер не подтвердил отключение управления. Повторите переход к видеостене.");
+            return;
+          }
+        }
+        if (coordinator.session !== session || janusClientRef.current !== client ||
+            session.leaseId !== leaseRef.current?.id || rcRef.current.status === "acquiring") return;
+        const media = videoRef.current?.srcObject;
+        const stream = new WallStream(session.deviceId, selectedSourceKey, () => {}, orgId, {
+          client, coordinator, media: media instanceof MediaStream ? media : undefined,
+        });
+        pendingWall.current = {
+          stream, device: selectedDevice, source: selectedSourceKey,
+          label: cameraOnly ? terminalAddresses[session.deviceId] || "Камера" : activeSourceLabel || "Экран",
+        };
+        coordinatorRef.current = createCoordinator();
+        janusClientRef.current = null;
+        playbackAttemptRef.current = null;
+        clearPlayer();
+      }
+      pendingCamera.current = null;
+      pendingDesktop.current = null;
+      setOpenedSource("");
+      setCameraCatalog(true);
+      setStreamStage("idle");
+      setStatusText("Не запущена");
+      setBannerError(null);
+      setSearchParams({ wall: "1" }, { replace: !!selectedDevice });
+    } catch {
+      message.error("Не удалось перейти к наблюдению. Проверьте управление и повторите попытку.");
+    } finally { selectionPending.current = false; }
+  };
+  const toggleLabel = treeVisible ? "Скрыть дерево" : "Показать дерево";
+  const treeToggle = !cameraOnly && !isMobile && <button className="screen-tree-toggle" type="button"
+    title={toggleLabel} aria-label={toggleLabel} aria-expanded={treeVisible} onClick={() => setTreeVisible(v => !v)}>
+    {treeVisible ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
+  </button>;
   return (
     <div className="video-browser">
-      {!cameraOnly && !isMobile && <aside hidden={!treeVisible}>
-        {search}
+      {!cameraOnly && !isMobile && <aside className="screen-tree" hidden={!treeVisible}>
+        <header><DesktopOutlined /> Компьютеры <span>{visibleDevices.length}</span></header>
+        {selectedDevice && <label><SearchOutlined /><input type="search" aria-label="Поиск по дереву" placeholder="Номер, имя или адрес"
+          value={query} onChange={e => setQuery(e.target.value)} /></label>}
         <Tree blockNode showIcon expandedKeys={selectedDevice ? [selectedDevice.device_id] : []}
           selectedKeys={openedSource ? [openedSource] : selectedDevice ? [selectedDevice.device_id] : []}
           onExpand={(_, info) => { if (typeof info.node.key === "number") {
@@ -1057,28 +1119,35 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
           treeData={treeData} />
       </aside>}
       <main>
-        {cameraOnly && <div hidden={!!showPlayer}><CameraPicker devices={visibleDevices} query={query} onQuery={setQuery}
-          onWall={mayOpenWall && !isSessionActive && !busy ? openWall : undefined} terminalAddresses={terminalAddresses}
-          terminalNames={terminalNames} selectedDevice={selectedDevice} loading={loadingDevices} onRefresh={loadDevices}
-          onSelectDevice={d => void selectDevice(d)} /></div>}
-        {!cameraOnly && <nav aria-label="Навигация по экранам">
-          {mayOpenWall && <Button icon={<AppstoreOutlined />} type="primary" disabled={busy || isSessionActive || !!openedSource}
-            onClick={openWall}>Видеостена</Button>}
-          <ProxyHelp />
-          {!isMobile && <Button onClick={() => setTreeVisible(v => !v)}>{treeVisible ? "Скрыть дерево" : "Показать дерево"}</Button>}
-          <Button loading={loadingDevices} disabled={busy || !!showPlayer}
-            onClick={() => void loadDevices()}>Обновить список</Button>
-          <Button type="link" disabled={!selectedDevice || busy} onClick={() => void goBack(true)}>Обзор парка</Button>
-          {selectedDevice && <> / <Button type="link" disabled={!openedSource || busy} onClick={() => void goBack(false)}>Терминал {selectedDevice.device_id}</Button></>}
-          {openedSource && <Text>{sources.find(s => s.key === openedSource)?.name}</Text>}
-        </nav>}
-        {selectedDevice && (!cameraOnly || showPlayer) ? (
-            <>
-              {!showPlayer && <Card size="small" loading={loadingInventory}>
-                {sources.length ? sources.map(src => <div key={src.key}><Button type="text"
-                  disabled={src.disabled || busy || !canView || selectedDevice.status !== "online"}
-                  onClick={() => void openSource(src.key)}>{src.name} {src.detail}</Button></div>) : <Empty description="Нет доступных источников" />}
-              </Card>}
+        <div hidden={!!showPlayer || (!cameraOnly && !!selectedDevice)}>
+          <MediaPicker camera={cameraOnly} treeToggle={treeToggle} devices={showPlayer || (!cameraOnly && selectedDevice) ? [] : visibleDevices} query={query} onQuery={setQuery}
+            onWall={mayOpenWall && !wallBusy ? openWall : undefined} terminalAddresses={terminalAddresses}
+            terminalNames={terminalNames} selectedDevice={selectedDevice} loading={loadingDevices} onRefresh={loadDevices}
+            onSelectDevice={d => void selectDevice(d)} />
+        </div>
+        {selectedDevice && (!cameraOnly || showPlayer) && (
+            <div className={showPlayer ? "media-view" : "screen-sources"}>
+              {!showPlayer && <>
+                <header>
+                  {treeToggle}
+                  <button disabled={busy} onClick={() => void goBack(true)}>Обзор парка</button>
+                  <strong>№ {selectedDevice.device_id} {terminalNames[selectedDevice.device_id]}</strong>
+                  {mayOpenWall && <button className="screen-accent" disabled={wallBusy} onClick={openWall}>
+                    <AppstoreOutlined /> Видеостена</button>}
+                </header>
+                <section>
+                  <h3>Выберите источник</h3>
+                  <p>{terminalAddresses[selectedDevice.device_id] || selectedDevice.sn}</p>
+                  <div className="screen-source-list">
+                    {loadingInventory ? <Spin /> : sources.length ? sources.map(src =>
+                      <button key={src.key} disabled={src.disabled || busy || !canView || selectedDevice.status !== "online"}
+                        onClick={() => void openSource(src.key)}>
+                        {src.key.startsWith("desktop:") ? <DesktopOutlined /> : <VideoCameraOutlined />}
+                        <span>{src.name}<small>{src.detail}</small></span><PlayCircleOutlined />
+                      </button>) : <p>Нет доступных источников</p>}
+                  </div>
+                </section>
+              </>}
               {/* 1. Контекст выбранного терминала */}
               {bannerError && (
                 <RefusalReasonCard
@@ -1111,9 +1180,15 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                 onRefresh={() => void fetchDeviceInfo(selectedDevice.device_id, true)}
                 onBusy={setCameraSettingsBusy}>
               <VideoToolbar settingsOnly={!showPlayer}
-                cameraShowStats={showCameraStats} onCameraShowStats={setShowCameraStats}
-                cameraMetrics={cameraOnly && activeStream?.stream_instance_id ? <StreamQualityOverlay inline
-                  stream={activeStream.stream_instance_id} codec={activeStream.descriptor?.tracks[0]?.codec}
+                treeToggle={treeToggle} onSources={() => void goBack(false)}
+                onWall={mayOpenWall ? openWall : undefined} wallBusy={wallBusy}
+                pointerPaused={pointerPaused} onPausePointer={() => setPointerPaused(p => !p)} geometryKnown={geometryKnown}
+                qualityReduced={!!(runtimeQuality?.available && runtimeQuality.applied_kbps !== undefined
+                  && runtimeQuality.ceiling_kbps !== undefined && runtimeQuality.applied_kbps < runtimeQuality.ceiling_kbps
+                  && (runtimeQuality.report_age_ms ?? Infinity) < 3000)}
+                metrics={activeStream?.stream_instance_id ? <StreamQualityDetails
+                  stream={activeStream.stream_instance_id} profile={cameraOnly ? undefined : activeStream.descriptor?.profile_id}
+                  codec={(activeStream.actual_descriptor || activeStream.descriptor)?.tracks[0]?.codec}
                   videoRef={videoRef} monitor={monitor} quality={runtimeQuality} /> : undefined}
                 cameraOnly={cameraOnly} settingsBusy={cameraSettingsBusy} cameraStartReady={nativeStartReady}
                 device={selectedDevice} name={terminalNames[selectedDevice.device_id]} address={terminalAddresses[selectedDevice.device_id]}
@@ -1137,22 +1212,14 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                 }}
               />
               </CameraSettings>
-              {runtimeQuality?.available && runtimeQuality.applied_kbps !== undefined
-                && runtimeQuality.ceiling_kbps !== undefined
-                && runtimeQuality.applied_kbps < runtimeQuality.ceiling_kbps
-                && (runtimeQuality.report_age_ms ?? Infinity) < 3000 && (cameraOnly
-                  ? <div className="camera-operation-notice" role="status">Битрейт временно снижен для уменьшения задержки</div>
-                  : <Alert type="warning" showIcon message="Качество временно снижено для уменьшения задержки" />)}
               {showPlayer && <VideoPlayerScreen
                 monitor={monitor}
-                qualityOverlay={(!cameraOnly || showCameraStats) && activeStream?.stream_instance_id ? <StreamQualityOverlay
-                  stream={activeStream.stream_instance_id} profile={cameraOnly ? undefined : activeStream.descriptor?.profile_id}
-                  codec={activeStream.descriptor?.tracks[0]?.codec} videoRef={videoRef} monitor={monitor} quality={runtimeQuality} /> : null}
+                pointerPaused={pointerPaused} onPointerPaused={setPointerPaused} onGeometryKnown={setGeometryKnown}
                 fullSourceFrame={activeStream?.descriptor?.contract_version === 3
                   && activeStream.descriptor.source_type === "desktop"}
                 cameraOnly={cameraOnly}
                 containerRef={playerContainerRef}
-                displayMode={displayMode} onDisplayMode={setDisplayMode}
+                displayMode={displayMode}
                 onFrameStateChange={setFreshFrames} onResolutionChange={setVideoResolution}
                 selectedDevice={selectedDevice}
                 videoRef={videoRef}
@@ -1176,21 +1243,7 @@ function TenantVideoSurveillancePage({ cameraOnly }: { cameraOnly: boolean }) {
                 }}
               />
               }
-              {showPlayer && isViewer && !cameraOnly && <Button disabled={cameraSettingsBusy || streamStage === "starting" || streamStage === "stopping"}
-                onClick={() => void (isSessionActive ? stopSession("viewer_stop") : handleViewerConnect(selectedDevice.device_id))}>
-                {isSessionActive ? "Остановить просмотр" : "Начать просмотр"}</Button>}
-            </>
-          ) : !cameraOnly && (
-            <>
-              {(isMobile || !treeVisible) && search}
-              <Table size="small" loading={loadingDevices} rowKey="device_id" dataSource={visibleDevices}
-                columns={[
-                  { title: "Терминал", render: (_, d) => <Button type="link" disabled={d.is_blocked} onClick={() => void selectDevice(d)}>№ {d.device_id}</Button> },
-                  { title: "Название", render: (_, d) => terminalNames[d.device_id] },
-                  { title: "Адрес", render: (_, d) => terminalAddresses[d.device_id] },
-                  { title: "Связь", render: (_, d) => d.status === "online" ? "В сети" : "Офлайн" },
-                ]} />
-            </>
+            </div>
           )}
       </main>
     </div>

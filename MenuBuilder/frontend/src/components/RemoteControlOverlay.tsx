@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Button, Tooltip } from "antd";
 import { ControlAgentStatus } from "../api/video";
 
 export interface RemoteControlOverlayProps {
@@ -13,7 +12,9 @@ export interface RemoteControlOverlayProps {
   sendKey?: (kind: "down" | "up" | "press", vk: number, text?: string) => boolean | Promise<any>;
   isCameraMode?: boolean;
   streamMode?: string;
-  debugBorder?: boolean;
+  pointerPaused: boolean;
+  onPointerPaused: React.Dispatch<React.SetStateAction<boolean>>;
+  onGeometryKnown: (known: boolean) => void;
   fullSourceFrame?: boolean;
 }
 
@@ -35,19 +36,19 @@ export default function RemoteControlOverlay({
   sendKey,
   isCameraMode = false,
   streamMode: propStreamMode,
-  debugBorder = true,
+  pointerPaused, onPointerPaused: setPointerPaused, onGeometryKnown,
   fullSourceFrame = false,
 }: RemoteControlOverlayProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [desktopRect, setDesktopRect] = useState<Rect | null>(null);
   const [geometryKnown, setGeometryKnown] = useState<boolean>(true);
-  const [pointerPaused, setPointerPaused] = useState(false);
+  useEffect(() => onGeometryKnown(!active || geometryKnown), [active, geometryKnown, onGeometryKnown]);
   const dragStartRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
 
   useEffect(() => {
     if (!active) setPointerPaused(false);
-  }, [active]);
+  }, [active, setPointerPaused]);
 
   const streamMode = propStreamMode ?? presence?.stream?.mode;
 
@@ -183,7 +184,7 @@ export default function RemoteControlOverlay({
     if (!el || !active || isCameraMode || streamMode !== "desktop") return;
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (pointerPaused || !desktopRect) return;
+      if (pointerPaused || !geometryKnown || !desktopRect) return;
       const rect = el.getBoundingClientRect();
       const px = e.clientX - rect.left - desktopRect.left;
       const py = e.clientY - rect.top - desktopRect.top;
@@ -199,7 +200,7 @@ export default function RemoteControlOverlay({
     return () => {
       el.removeEventListener("wheel", handleWheel);
     };
-  }, [active, isCameraMode, streamMode, pointerPaused, desktopRect, sendWheel]);
+  }, [active, isCameraMode, streamMode, pointerPaused, geometryKnown, desktopRect, sendWheel]);
 
   const getNormalizedCoordinates = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!desktopRect || !containerRef.current) return null;
@@ -321,39 +322,7 @@ export default function RemoteControlOverlay({
     sendKey("up", e.keyCode);
   };
 
-  if (!active) {
-    return null;
-  }
-
-  if (isCameraMode || streamMode !== "desktop") {
-    return (
-      <div
-        style={{
-          position: "absolute",
-          top: 10,
-          left: "50%",
-          transform: "translateX(-50%)",
-          zIndex: 11,
-          pointerEvents: "auto",
-        }}
-      >
-        <Alert
-          message={
-            isCameraMode
-              ? "Управление вводом недоступно в режиме трансляции камеры (требуется рабочий стол)"
-              : "Управление вводом доступно только в подтверждённом режиме рабочего стола"
-          }
-          type="info"
-          showIcon
-          style={{
-            backgroundColor: "rgba(230, 244, 255, 0.9)",
-            padding: "4px 14px",
-            fontSize: 12,
-          }}
-        />
-      </div>
-    );
-  }
+  if (!active || isCameraMode || streamMode !== "desktop") return null;
 
   return (
     <div
@@ -382,85 +351,6 @@ export default function RemoteControlOverlay({
         touchAction: "none",
         outline: "none",
       }}
-    >
-      <Tooltip title={pointerPaused ? "F8: возобновить удалённый ввод" : "F8: удержать удалённый курсор, пока вы переходите к быстрым действиям"}>
-        <Button
-          size="small"
-          type={pointerPaused ? "primary" : "default"}
-          aria-pressed={pointerPaused}
-          onClick={(event) => { event.stopPropagation(); setPointerPaused((paused) => !paused); }}
-          onPointerMove={(event) => event.stopPropagation()}
-          style={{ position: "absolute", top: 10, left: 10, zIndex: 12, pointerEvents: "auto" }}
-        >
-          {pointerPaused ? "Курсор удержан · F8" : "Удержать курсор · F8"}
-        </Button>
-      </Tooltip>
-      {/* Visual boundary of active desktop screen */}
-      {desktopRect && (
-        <div
-          style={{
-            position: "absolute",
-            left: `${desktopRect.left}px`,
-            top: `${desktopRect.top}px`,
-            width: `${desktopRect.width}px`,
-            height: `${desktopRect.height}px`,
-            border: debugBorder ? "1px dashed rgba(24, 144, 255, 0.65)" : "none",
-            pointerEvents: "none",
-            boxSizing: "border-box",
-          }}
-        />
-      )}
-
-      {/* Warning banner when screen geometry is unconfirmed */}
-      {!geometryKnown && (
-        <div
-          style={{
-            position: "absolute",
-            top: 10,
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 11,
-            pointerEvents: "auto",
-          }}
-        >
-          <Tooltip title="Разрешение рабочего стола терминала ещё не получено от агента l4desk. Координаты вычисляются по размеру видеокадра.">
-            <Alert
-              message="Геометрия экрана неизвестна — точность клика снижена"
-              type="warning"
-              showIcon
-              style={{
-                backgroundColor: "rgba(255, 251, 230, 0.9)",
-                padding: "4px 12px",
-                fontSize: 12,
-              }}
-            />
-          </Tooltip>
-        </div>
-      )}
-
-      {/* Keyboard capture hint */}
-      <div
-        style={{
-          position: "absolute",
-          bottom: 10,
-          left: "50%",
-          transform: "translateX(-50%)",
-          zIndex: 11,
-          pointerEvents: "none",
-        }}
-      >
-        <div
-          style={{
-            backgroundColor: "rgba(0, 0, 0, 0.65)",
-            color: "#ffffff",
-            padding: "2px 10px",
-            borderRadius: 4,
-            fontSize: 11,
-          }}
-        >
-          ⌨ Ввод с клавиатуры активен (кликните по окну видео для фокуса ввода)
-        </div>
-      </div>
-    </div>
+    />
   );
 }

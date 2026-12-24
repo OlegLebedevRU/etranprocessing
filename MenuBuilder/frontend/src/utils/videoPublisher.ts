@@ -1,5 +1,5 @@
 import {
-  acquireControlLease, getJanusWsUrl, releaseControlLease, startDeviceStream, stopDeviceStream,
+  acquireControlLease, getJanusWsUrl, releaseControlLease, startDeviceStream,
   type CodecPolicy, type VideoSessionResponse,
 } from "../api/video";
 import { browserVideoCodecs } from "./browserVideoCodecs";
@@ -39,16 +39,12 @@ export async function acquirePublisher(deviceId: number, source: string, cameraO
 
 export async function releasePublisher(deviceId: number, leaseId: string, publisherOwned = true) {
   if (!publisherOwned) return;
-  try {
-    await stopDeviceStream(deviceId, leaseId);
-  } catch {
-    console.warn("Video route stop failed");
-  }
+  // The BFF stops the exact publisher before releasing its lease, including on pagehide.
   await releaseControlLease(deviceId, leaseId).catch(() => console.warn("Video lease release failed"));
 }
 
-export function releaseOnPageHide(deviceId: number, leaseId: string) {
-  void fetch(`/api/v1/video/devices/${deviceId}/control/lease/${leaseId}`, {
+export async function releaseOnPageHide(deviceId: number, leaseId: string) {
+  await fetch(`/api/v1/video/devices/${deviceId}/control/lease/${leaseId}`, {
     method: "DELETE", keepalive: true, headers: { "X-Requested-With": "XMLHttpRequest" },
   }).catch(() => {});
 }
