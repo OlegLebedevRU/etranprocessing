@@ -24,6 +24,8 @@
 
 ## 1. Архитектура системы и модели данных
 
+- [LEO4 и Etran. Архитектура и сетевые потоки](etran_arch-platform-flows.md) — ядро IoT, серверные сервисы, агенты Windows, SIPLite, Raspberry Pi 4 и таблица портов.
+
 - [l4media camera reader](etran_arch-siplite-camera-media-reader.md) — negotiated schema, Janus format probes, Redis restore и совместимость старых клиентов.
 - [MenuBuilder camera extension](etran_arch-siplite-camera-menubuilder.md) — deployed TASK40: native HEVC, редактор/discovery, encrypted credentials; реальные firmware/decode gates остаются.
 
