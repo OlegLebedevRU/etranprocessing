@@ -12,6 +12,14 @@ export async function readCameraForStart(device: number, attempt: CameraAttempt)
   // IoT media v3 admits observations for at most 30 s, even for a 330 s config gauge.
   const limit = Math.min(snapshot?.freshness_max_age_sec ?? 330, 30);
   const previous = snapshot?.cameras.find(camera => camera.camera_id === "cam:ip000001");
+  if (previous?.csi) {
+    const age = Date.now() - received;
+    if (observation.terminal_online && !previous.stale && previous.enrollment_wake_v1 &&
+        !previous.discovery && age >= -2000 && age < limit * 1000 - 2000 &&
+        snapshot?.media_observations?.some(item => item.source_id === previous.camera_id && item.actual_track))
+      return observation;
+    throw new Error("Нет свежих данных с CSI-камеры Raspberry Pi. Дождитесь обновления статуса.");
+  }
   const selected = previous?.discovery?.candidates.filter(camera => camera.port_verified && camera.auth === "verified") ?? [];
   if (selected.length > 1) throw new Error("Выберите одну камеру на port-2");
   if (selected.length === 1 && previous?.discovery?.state === "ready" && !previous.stale &&
@@ -118,11 +126,14 @@ export async function prepareCameraPublisher(
   attempt.check();
   const camera = observation.snapshot?.cameras.find(c => c.camera_id === "cam:ip000001");
   const candidates = camera?.discovery?.candidates.filter(c => c.port_verified && c.auth === "verified") ?? [];
-  if (!camera?.discovery || candidates.length !== 1) throw new Error("Выберите одну подтверждённую камеру на port-2 и обновите сведения");
+  const csi = camera?.csi;
+  const mac = csi?.board_mac ?? (candidates.length === 1 ? candidates[0].mac : undefined);
+  const generation = csi?.generation ?? camera?.discovery?.generation;
+  if (!camera || !mac || !generation) throw new Error("Выберите одну подтверждённую камеру на port-2 и обновите сведения");
   const ready = await admitCamera(deviceId, {
     enrollmentWake: !!camera.enrollment_wake_v1,
-    source_id: "cam:ip000001", physical_camera_mac: candidates[0].mac,
-    discovery_generation: camera.discovery.generation, codec_policy: codecPolicy,
+    source_id: "cam:ip000001", physical_camera_mac: mac,
+    discovery_generation: generation, codec_policy: codecPolicy,
     profile_id: selectedProfile as "low" | "default",
     browser_codecs: browserVideoCodecs(),
   }, attempt, setStatusText);

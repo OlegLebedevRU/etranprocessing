@@ -77,7 +77,7 @@ def admission(context, monkeypatch):  # noqa: F811
                 "binding": {
                     "boot_id": boot,
                     "physical_camera_mac": selection.physical_camera_mac,
-                    "path_generation": "port2/1/7",
+                    "path_generation": "csi/1/7" if "csi" in camera else "port2/1/7",
                     "source_id": selection.source_id,
                     "codec": desc["tracks"][0]["codec"],
                     "descriptor_sha256": hashlib.sha256(
@@ -105,6 +105,47 @@ async def ready_ticket(admission):
         args["terminal"], args["user"], prepared["ticket"]
     ) == {"enrolled": True}
     return await service.readiness(args["terminal"], args["user"], prepared["ticket"])
+
+
+@pytest.mark.anyio
+async def test_csi_prepare_and_start_with_real_pi_format(admission, context):  # noqa: F811
+    service, args, camera, selection, *_ = admission
+    server = context[3]
+    server["formats"][1]["codec_profile"] = "baseline"
+    camera.pop("discovery")
+    camera.pop("capabilities")
+    camera["enrollment_wake_v1"] = str(uuid4())
+    camera["csi"] = {
+        "board_mac": selection.physical_camera_mac,
+        "generation": 1,
+        "sensor": "imx708",
+    }
+    camera["actual_track"] = {
+        "track_id": "video-main",
+        "kind": "video",
+        "direction": "producer_to_viewers",
+        "bit_depth": 8,
+        "chroma": "420",
+        "clock_rate": 90000,
+        "payload_type": 96,
+        "width": 1280,
+        "height": 720,
+        "fps": 15,
+        "feedback": {"pli": False, "fir": False},
+        "max_b_frames": 0,
+        "keyframe_interval_ms": 1000,
+        "repeat_parameter_sets": True,
+        "codec": "h264",
+        "codec_profile": "baseline",
+        "packetization": "rfc6184",
+        "profile_level_id": "428028",
+        "packetization_mode": 1,
+    }
+    ticket = await ready_ticket(admission)
+    await service.native.start(**args, admission_ticket=ticket["ticket"])
+    camera["csi"]["board_mac"] = "02:00:00:00:00:03"
+    with pytest.raises(HTTPException):
+        await service.native.start(**args, admission_ticket=ticket["ticket"])
 
 
 @pytest.mark.anyio

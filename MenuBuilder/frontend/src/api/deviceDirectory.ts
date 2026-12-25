@@ -1,6 +1,6 @@
 import { getDevices, type DeviceListItem } from "./devices";
 import { listTerminalsSettings, type TerminalSettingsItem } from "./settings";
-import { isOpenIpcCamera } from "../utils/cameraState";
+import { isVideoCamera } from "../utils/cameraState";
 import { selectableDevices } from "../utils/terminalPresentation";
 
 type DirectoryMode = "desktop" | "camera" | "console" | "files";
@@ -46,7 +46,7 @@ export async function loadDeviceDirectory(
   const candidates = items.filter(device => {
     if (target) return device.device_id === target;
     if (mode === "files") return device.status === "online";
-    if (mode === "camera") return isOpenIpcCamera(device);
+    if (mode === "camera") return isVideoCamera(device);
     if (mode === "desktop") return device.tags.some(t =>
       (t.tag === "sys" && t.value === "windows") || (t.tag === "desktop" && t.value === "l4desk")
     );

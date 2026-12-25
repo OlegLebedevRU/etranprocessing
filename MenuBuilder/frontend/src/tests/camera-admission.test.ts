@@ -27,6 +27,16 @@ describe("camera refresh on an explicit start", () => {
   const ready = (ahead = 0) => ({ device_id: 4623, terminal_online: true, lease_active: false,
     snapshot: { snapshot_id: "ready", received_at: new Date(Date.now() + ahead).toISOString(), cameras: [verifiedCamera],
       media_observations: [{ source_id: selection.source_id, actual_track: { codec: "h264" } }] } });
+  it("prepares CSI without port-2 discovery or an OpenIPC task", async () => {
+    const state = ready();
+    const csi = { board_mac: "dc:a6:32:bf:69:b7", sensor: "imx708" as const, generation: 1 };
+    const camera = { camera_id: selection.source_id, csi, enrollment_wake_v1: crypto.randomUUID() };
+    vi.spyOn(cameras, "getCamera").mockResolvedValue({ ...state, snapshot: { ...state.snapshot, cameras: [camera] } });
+    const send = vi.spyOn(cameras, "commandCamera");
+    const result = await readCameraForStart(4627, new CameraAttempt(null));
+    expect(result.snapshot?.cameras[0].csi).toEqual(csi);
+    expect(send).not.toHaveBeenCalled();
+  });
   it("uses a fresh source-scoped media observation from the firmware", async () => {
     const state = ready();
     vi.spyOn(cameras, "getCamera").mockResolvedValue(state);

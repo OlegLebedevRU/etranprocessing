@@ -4,6 +4,9 @@ import type { CameraSnapshot, CameraState } from "../api/cameras";
 export function isOpenIpcCamera(device: Pick<DeviceListItem, "tags">): boolean {
   return device.tags.some(tag => tag.tag === "camera" && tag.value === "openipc");
 }
+export function isVideoCamera(device: Pick<DeviceListItem, "tags">): boolean {
+  return isOpenIpcCamera(device) || device.tags.some(tag => tag.tag === "camera" && tag.value === "rpi");
+}
 export function observationAge(observed: string | undefined, valid = true, now = Date.now(), limit = 330): string {
   if (!valid || !observed || !/(Z|[+-]\d\d:\d\d)$/.test(observed)) return "Неизвестно";
   const time = Date.parse(observed);

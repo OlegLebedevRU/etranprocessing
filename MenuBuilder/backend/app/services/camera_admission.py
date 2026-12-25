@@ -107,6 +107,21 @@ def descriptor_sha256(descriptor):
 
 def physical_camera(view, mac, generation):
     camera = view.get("camera") or {}
+    if "csi" in camera:
+        csi = camera["csi"]
+        if (
+            view.get("fresh") is not True
+            or view.get("main_app_online") is not True
+            or camera.get("stale") is True
+            or not isinstance(csi, dict)
+            or csi.get("board_mac") != mac
+            or csi.get("generation") != generation
+            or csi.get("sensor") != "imx708"
+            or "discovery" in camera
+            or not camera.get("enrollment_wake_v1")
+        ):
+            refuse("camera_physical_binding_unverified")
+        return camera
     discovery = camera.get("discovery") or {}
     if (
         view.get("fresh") is not True
@@ -242,6 +257,7 @@ class CameraAdmission:
                     "descriptor": descriptor,
                     "mac": selection.physical_camera_mac,
                     "generation": selection.discovery_generation,
+                    "path": "csi" if "csi" in camera else "port2",
                     "codec_reason": reason,
                     "policy": selection.codec_policy,
                 }
@@ -254,7 +270,9 @@ class CameraAdmission:
             view, physical_camera(view, value["mac"], value["generation"])
         )
         if (
-            camera["geometry_generation"] != value["descriptor"]["geometry_generation"]
+            value.get("path", "port2") != ("csi" if "csi" in camera else "port2")
+            or camera["geometry_generation"]
+            != value["descriptor"]["geometry_generation"]
             or camera.get("actual_track") != value["descriptor"]["tracks"][0]
             or camera.get("camera_id") != value["descriptor"]["source_id"]
             or {"profile_id": value["descriptor"]["profile_id"]}
@@ -312,7 +330,7 @@ class CameraAdmission:
             or binding.get("codec") != value["descriptor"]["tracks"][0]["codec"]
             or binding.get("physical_camera_mac") != value["mac"]
             or binding.get("path_generation")
-            != f"port2/{value['generation']}/{value['descriptor']['geometry_generation']}"
+            != f"{value.get('path', 'port2')}/{value['generation']}/{value['descriptor']['geometry_generation']}"
             or time.time() >= deadline
         ):
             refuse("camera_readiness_unconfirmed")

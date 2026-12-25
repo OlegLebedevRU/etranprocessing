@@ -226,6 +226,10 @@ export function CameraSettings({ device, org, operator, viewing, freshFrames = f
       onOk: () => apply("power", action) });
   }
   if (!enabled) return <>{children}</>;
+  if (camera?.csi) return <>
+    {children}
+    <Typography.Text>Raspberry Pi · CSI · {camera.csi.sensor.toUpperCase()} · H.264</Typography.Text>
+  </>;
   const blockedReason = !operator ? "Только для оператора" : busy ? "Ожидается результат команды" :
     data?.terminal_online !== true ? "Нет связи с терминалом" : viewing ? "Сначала остановите просмотр" :
       data?.lease_active !== false ? "Камера занята другой сессией или состояние сессии неизвестно" :

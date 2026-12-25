@@ -19,6 +19,7 @@ export interface CameraProbe {
 }
 export interface CameraState {
   enrollment_wake_v1?: string;
+  csi?: { sensor: "imx708"; generation: number; board_mac: string };
   camera_id: string; status?: string; stale?: boolean; revision?: string | null;
   camera_contract_revision?: string;
   auth_source?: "native" | "custom" | "none";

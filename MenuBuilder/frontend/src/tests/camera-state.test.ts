@@ -1,11 +1,13 @@
 import { expect, it } from "vitest";
-import { cameraObservedFormat, cameraVideoSettings, configFresh, isOpenIpcCamera, observationAge, powerFresh } from "../utils/cameraState";
+import { cameraObservedFormat, cameraVideoSettings, configFresh, isOpenIpcCamera, isVideoCamera, observationAge, powerFresh } from "../utils/cameraState";
 import { cameraPatch, editableCameraFields } from "../utils/cameraDraft";
 
 it("uses explicit camera tag independently of platform and connectivity", () => {
   expect(isOpenIpcCamera({ tags: [{ tag: "sys", value: "ESP32" }] })).toBe(false);
   expect(isOpenIpcCamera({ tags: [{ tag: "camera", value: "openipc" }] })).toBe(true);
   expect(isOpenIpcCamera({ tags: [{ tag: "camera", value: "other" }] })).toBe(false);
+  expect(isVideoCamera({ tags: [{ tag: "camera", value: "rpi" }] })).toBe(true);
+  expect(isVideoCamera({ tags: [{ tag: "sys", value: "rpi" }] })).toBe(false);
 });
 it("ages each observation and rejects missing or future clocks", () => {
   const now = Date.parse("2026-10-11T20:00:00Z");
