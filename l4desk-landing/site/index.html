@@ -3,20 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>L4Desk — удалённый доступ к ПК и камерам из браузера</title>
-  <meta name="description" content="Управляйте удалёнными ПК, собирайте видеостены, смотрите IP-камеры, работайте с консолью и файлами. Подключайте ИИ через L4MCP. До 10 ПК в бесплатном пилоте.">
+  <title>L4Desk — несколько удалённых рабочих столов в одной вкладке</title>
+  <meta name="description" content="Смотрите до четырёх экранов ПК на одной видеостене. Открывайте трансляции и сеансы удалённого управления в нескольких вкладках браузера. До 10 ПК в бесплатном пилоте.">
   <meta name="theme-color" content="#08152b">
   <link rel="canonical" href="https://l4desk.ru/">
-  <meta property="og:title" content="L4Desk — компьютеры и камеры в одном окне">
-  <meta property="og:description" content="Видеостены, удалённое управление, консоль и передача файлов из браузера.">
-  <meta property="og:image" content="https://l4desk.ru/images/studio/overview.jpg">
+  <meta property="og:title" content="L4Desk — удалённые рабочие столы в одной вкладке">
+  <meta property="og:description" content="Выведите на видеостену экран любого подключённого ПК. Открывайте другие вкладки для просмотра и управления компьютерами.">
+  <meta property="og:image" content="https://l4desk.ru/images/studio/screens.webp">
+  <meta property="og:image:alt" content="Четыре удалённых рабочих стола на видеостене L4Desk">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="ru_RU">
   <link rel="icon" href="/favicon.svg?v=23" type="image/svg+xml">
   <link rel="preload" href="/fonts/manrope-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/styles.css?v=2312c">
-  <script defer src="/js/main.js?v=2312c"></script>
+  <link rel="stylesheet" href="/css/styles.css?v=2512a">
+  <script defer src="/js/main.js?v=2512a"></script>
 </head>
 <body>
   <noscript><img src="https://mc.yandex.ru/watch/115248881" style="position:absolute;left:-9999px" alt=""></noscript>
@@ -25,7 +26,7 @@
     <div class="container header-row">
       <a class="logo" href="#top" aria-label="L4Desk — на главную"><img src="favicon.svg?v=23" width="38" height="38" alt="">L4Desk</a>
       <nav class="nav" id="nav" aria-label="Основное меню">
-        <a href="#how">Возможности</a><a href="#walls">Видеостены</a><a href="#connect">Подключение</a><a href="#demo">Контакты</a>
+        <a href="#how">Возможности</a><a href="#walls" data-wall="screens">Видеостена</a><a href="#connect">Подключение</a><a href="#demo">Контакты</a>
       </nav>
       <div class="act">
         <a class="login" href="https://dev.leo4.ru:3000/login">Войти</a>
@@ -38,29 +39,29 @@
     <section class="hero">
       <div class="container hero-grid">
         <div class="intro">
-          <div class="eyebrow"><i class="pulse"></i> Удалённое управление</div>
-          <h1>Компьютеры<br>и камеры <span>в&nbsp;одном<br>окне браузера</span></h1>
-          <p>Помогайте сотрудникам, следите за&nbsp;объектами и&nbsp;решайте задачи на&nbsp;удалённых ПК. Экран, консоль и&nbsp;файлы доступны из&nbsp;одного кабинета.</p>
+          <div class="eyebrow"><i class="pulse"></i> Управление ПК из браузера</div>
+          <h1>Удалённые<br>рабочие столы<br><span>в&nbsp;одной вкладке</span></h1>
+          <p>Соберите на&nbsp;видеостене до&nbsp;четырёх экранов. В&nbsp;других вкладках открывайте столько трансляций и&nbsp;сеансов управления, сколько потянет ваш&nbsp;ПК.</p>
           <div class="actions">
             <a class="btn primary" href="https://dev.leo4.ru:3000/register">Начать бесплатно <svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#arrow-right"></use></svg></a>
             <button type="button" class="watch" data-film><span><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#play"></use></svg></span>Смотреть обзор <small>1:12</small></button>
           </div>
         </div>
         <div class="stage">
-          <div class="orbits" aria-hidden="true"></div>
-          <button type="button" class="hero-screen" data-zoom="desk" aria-label="Увеличить пример удалённого рабочего стола">
-            <img width="1600" height="900" src="images/studio/desk.webp" srcset="images/studio/desk-sm.webp 800w, images/studio/desk.webp 1600w" sizes="(max-width: 900px) 95vw, 56vw" alt="Удалённый рабочий стол диспетчера с открытым проводником" fetchpriority="high">
-          </button>
-          <button type="button" class="camera" data-zoom="cameras" aria-label="Посмотреть пример стены камер">
-            <span class="cam-name"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#cctv"></use></svg> Склад А <small><i class="pulse"></i> В эфире</small></span>
-            <span class="feed"></span>
+          <div class="demo-tabs" role="group" aria-label="Примеры вкладок L4Desk">
+            <button type="button" data-scene="screens" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#panels-top-left"></use></svg>Видеостена</button>
+            <button type="button" data-scene="desk" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#monitor"></use></svg>Рабочий стол</button>
+            <button type="button" data-scene="console" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#square-terminal"></use></svg>Консоль</button>
+          </div>
+          <button type="button" class="hero-screen" data-zoom="screens" aria-label="Увеличить пример видеостены экранов">
+            <img width="1600" height="900" src="images/studio/screens.webp" srcset="images/studio/screens-sm.webp 800w, images/studio/screens.webp 1600w" sizes="(max-width: 960px) 90vw, 54vw" alt="Диспетчерская, приёмка, комплектация и отгрузка на одной видеостене" fetchpriority="high">
+            <span class="expand"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#expand"></use></svg></span>
           </button>
         </div>
       </div>
       <div class="container quick">
+        <a href="#walls" data-wall="screens"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#panels-top-left"></use></svg> Видеостена</a>
         <a href="#desktop" data-choose="desk"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#monitor"></use></svg> Рабочий стол</a>
-        <a href="#walls"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#panels-top-left"></use></svg> Видеостены</a>
-        <a href="#walls" data-wall="cameras"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#cctv"></use></svg> IP-камеры</a>
         <a href="#console" data-choose="console"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#square-terminal"></use></svg> Консоль</a>
         <a href="#files" data-choose="files"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#folder-open"></use></svg> Файлы</a>
         <a href="#ai" data-choose="mcp"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#blocks"></use></svg> L4MCP</a>
@@ -68,12 +69,12 @@
     </section>
     <section class="container block" id="how">
       <div class="label">Возможности</div>
-      <h2>Работайте с ПК на расстоянии</h2>
+      <h2>Управляйте ПК в соседней вкладке</h2>
       <div class="showroom">
         <div class="features">
           <article id="desktop" class="selected" data-panel="desk">
             <h3><button type="button" aria-expanded="true" aria-controls="detail-desk"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#monitor"></use></svg> Рабочий стол <svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#chevron-down"></use></svg></button></h3>
-            <div id="detail-desk"><p>Выберите устройство и дисплей. Смотрите трансляцию или включите мышь и клавиатуру, если у вас есть права на управление.</p><p>Качество подстраивается под связь и возможности компьютера зрителя.</p></div>
+            <div id="detail-desk"><p>Оставьте видеостену открытой. В другой вкладке выберите нужный ПК и дисплей. Если у вас есть права на управление, включите мышь и клавиатуру.</p><p>Для следующего ПК откройте ещё одну вкладку. Качество трансляции зависит от скорости связи и возможностей вашего компьютера.</p></div>
           </article>
           <article id="console" data-panel="console">
             <h3><button type="button" aria-expanded="false" aria-controls="detail-console"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#square-terminal"></use></svg> Консоль <svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#chevron-down"></use></svg></button></h3>
@@ -90,7 +91,7 @@
         </div>
         <figure class="preview">
           <button type="button" data-zoom="desk" aria-label="Увеличить пример интерфейса">
-            <img src="images/studio/desk.webp" width="1600" height="900" alt="Рабочий стол диспетчера" decoding="async">
+            <img src="images/studio/desk.webp" width="1600" height="900" srcset="images/studio/desk-sm.webp 800w, images/studio/desk.webp 1600w" sizes="(max-width: 960px) 90vw, 52vw" alt="Рабочий стол диспетчера" loading="lazy" decoding="async">
             <span class="expand"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#expand"></use></svg></span>
           </button>
           <figcaption><span>Пример интерфейса</span><button class="link" data-film type="button"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#circle-play"></use></svg> Посмотреть в действии</button></figcaption>
@@ -99,25 +100,25 @@
     </section>
     <section class="walls" id="walls">
       <div class="container block">
-        <div class="label">Видеостены</div>
+        <div class="label">Видеостена</div>
         <div class="wall-intro">
-          <h2>Четыре трансляции.<br>Один взгляд.</h2>
-          <p>Соберите рядом экраны рабочих мест или камеры объекта. Выбирайте источники из общего списка, меняйте их местами и останавливайте по одному.</p>
+          <h2>Любой подключённый ПК на&nbsp;видеостене</h2>
+          <p>Уже смотрите рабочий стол? Нажмите «Видеостена», и&nbsp;трансляция перейдёт в&nbsp;сетку. Чтобы добавить другие ПК, выберите их в&nbsp;списке «Экраны». На&nbsp;стене доступен только просмотр.</p>
         </div>
         <div class="wallbox">
           <div class="wall-tools">
             <div class="switch" role="group" aria-label="Пример видеостены">
-              <button data-wall="cameras" aria-pressed="true" type="button"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#cctv"></use></svg> Камеры</button>
-              <button data-wall="screens" aria-pressed="false" type="button"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#monitor"></use></svg> Экраны ПК</button>
+              <button data-wall="screens" aria-pressed="true" type="button"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#monitor"></use></svg> Экраны ПК</button>
+              <button data-wall="cameras" aria-pressed="false" type="button"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#cctv"></use></svg> Камеры</button>
             </div>
             <span>Выберите плитку для увеличения</span>
-            <button type="button" class="all" data-zoom="cameras" aria-label="Пример полной видеостены в портале"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg><span>Вся стена</span></button>
+            <button type="button" class="all" data-zoom="screens" aria-label="Пример полной видеостены в портале"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg><span>Вся стена</span></button>
           </div>
-          <div class="tiles" aria-label="Пример видеостены камер">
-            <button type="button"><span class="tilebar"><i class="pulse"></i><b>Рампа 02</b><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg></span><span class="crop q0"><img width="1600" height="900" alt="" loading="lazy" src="images/studio/cameras.webp"></span></button>
-            <button type="button"><span class="tilebar"><i class="pulse"></i><b>Склад А</b><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg></span><span class="crop q1"><img width="1600" height="900" alt="" loading="lazy" src="images/studio/cameras.webp"></span></button>
-            <button type="button"><span class="tilebar"><i class="pulse"></i><b>Упаковка</b><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg></span><span class="crop q2"><img width="1600" height="900" alt="" loading="lazy" src="images/studio/cameras.webp"></span></button>
-            <button type="button"><span class="tilebar"><i class="pulse"></i><b>Въезд</b><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg></span><span class="crop q3"><img width="1600" height="900" alt="" loading="lazy" src="images/studio/cameras.webp"></span></button>
+          <div class="tiles" role="group" aria-label="Пример видеостены экранов">
+            <button type="button"><span class="tilebar"><i class="pulse"></i><b>Диспетчерская</b><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg></span><span class="crop q0"><img width="1600" height="900" alt="" loading="lazy" src="images/studio/screens.webp"></span></button>
+            <button type="button"><span class="tilebar"><i class="pulse"></i><b>Зона приёмки</b><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg></span><span class="crop q1"><img width="1600" height="900" alt="" loading="lazy" src="images/studio/screens.webp"></span></button>
+            <button type="button"><span class="tilebar"><i class="pulse"></i><b>Комплектация</b><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg></span><span class="crop q2"><img width="1600" height="900" alt="" loading="lazy" src="images/studio/screens.webp"></span></button>
+            <button type="button"><span class="tilebar"><i class="pulse"></i><b>Отгрузка</b><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#maximize"></use></svg></span><span class="crop q3"><img width="1600" height="900" alt="" loading="lazy" src="images/studio/screens.webp"></span></button>
           </div>
         </div>
         <div class="share"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#link-2"></use></svg><div><strong>Видеостена по ссылке</strong><span>Скоро</span><p>Владелец сможет отправить ссылку зрителю без аккаунта. Зритель увидит только выбранные трансляции. Остановите поток, и он исчезнет у зрителя. Закройте стену, и ссылка перестанет действовать.</p></div></div>
@@ -131,7 +132,7 @@
           <span class="plan-icon"><svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#cloud"></use></svg></span>
           <h3>Базовый</h3>
           <p>Для самостоятельной работы и небольшой команды. Создайте аккаунт и установите агент на первый ПК с Windows.</p>
-          <ul><li>До 10 ПК на аккаунт в пилоте</li><li>Удалённый экран, консоль и передача файлов</li><li>30 минут в сутки с бесплатным продлением</li></ul>
+          <ul><li>До 10 ПК на аккаунт в пилоте</li><li>Видеостена, управление ПК, консоль и файлы</li><li>30 минут в сутки с бесплатным продлением</li></ul>
           <a class="btn primary" href="https://dev.leo4.ru:3000/register">Зарегистрироваться <svg class="icon" aria-hidden="true"><use href="images/glyphs.svg?v=23#arrow-up-right"></use></svg></a>
         </article>
         <article>
@@ -164,7 +165,7 @@
           <div class="contact-fields">
             <label>Как к вам обращаться<input name="name" class="ym-disable-keys" autocomplete="name" maxlength="100" required /></label>
             <label>Ваш email<input name="email" class="ym-disable-keys" type="email" autocomplete="email" maxlength="254" required /></label>
-            <label class="contact-message">Что хотите обсудить<textarea name="message" class="ym-disable-keys" rows="4" minlength="1" maxlength="2000" required placeholder="Например, нужно подключить 50 рабочих мест и камеры на складе"></textarea></label>
+            <label class="contact-message">Что хотите обсудить<textarea name="message" class="ym-disable-keys" rows="4" minlength="1" maxlength="2000" required placeholder="Например, хотим вывести экраны четырёх ПК на видеостену и удалённо помогать сотрудникам"></textarea></label>
           </div>
           <label class="contact-consent"><input type="checkbox" name="consent" required />
             <span>Согласен на обработку указанных данных для ответа на обращение и получение email-подтверждения.</span></label>

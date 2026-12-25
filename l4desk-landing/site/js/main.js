@@ -189,7 +189,7 @@
     });
   }
 
-const names = {
+  const names = {
     desk: 'Рабочий стол', console: 'Консоль', files: 'Файловый менеджер',
     mcp: 'ИИ-ассистент и L4MCP', cameras: 'Видеостена камер', screens: 'Видеостена экранов',
   };
@@ -203,8 +203,21 @@ const names = {
   const preview = document.querySelector('.preview button[data-zoom]');
   const panels = [...document.querySelectorAll('[data-panel]')];
   const tiles = document.querySelector('.tiles');
-  let group = 'cameras';
+  const hero = document.querySelector('.hero-screen');
+  const scenes = document.querySelectorAll('[data-scene]');
 
+  function setPreview(button, name) {
+    button.dataset.zoom = name;
+    button.setAttribute('aria-label', 'Увеличить пример «' + names[name] + '»');
+    const image = button.querySelector('img');
+    image.srcset = 'images/studio/' + name + '-sm.webp 800w, ' + src(name) + ' 1600w';
+    image.src = src(name);
+    image.alt = names[name] + ' · демонстрационный пример';
+  }
+  scenes.forEach(scene => scene.onclick = () => {
+    scenes.forEach(item => item.setAttribute('aria-pressed', String(scene === item)));
+    setPreview(hero, scene.dataset.scene);
+  });
   function selectFeature(name) {
     for (const article of panels) {
       const current = name === article.dataset.panel;
@@ -212,17 +225,11 @@ const names = {
       article.querySelector('button').setAttribute('aria-expanded', String(current));
       article.querySelector('div').hidden = !current;
     }
-    preview.dataset.zoom = name;
-    const image = preview.querySelector('img');
-    image.srcset = 'images/studio/' + name + '-sm.webp 800w, ' + src(name) + ' 1600w';
-    image.sizes = '(max-width: 960px) 90vw, 52vw';
-    image.src = src(name);
-    image.alt = names[name] + ' · демонстрационный пример';
+    setPreview(preview, name);
   }
   panels.forEach(article => article.querySelector('button').onclick = () => selectFeature(article.dataset.panel));
   document.querySelectorAll('[data-choose]').forEach(a => a.onclick = () => selectFeature(a.dataset.choose));
   function selectWall(name) {
-    group = name;
     document.querySelectorAll('button[data-wall]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.wall === name)));
     tiles.dataset.group = name;
     tiles.setAttribute('aria-label', names[name]);
@@ -240,7 +247,7 @@ const names = {
     const panel = panels.find(p => '#' + p.id === location.hash);
     if (panel) selectFeature(panel.dataset.panel);
   };
-  selectWall('cameras');
+  selectWall(document.querySelector('button[data-wall][aria-pressed="true"]').dataset.wall);
   selectFeature('desk');
   selectHash();
   window.addEventListener('hashchange', selectHash);
@@ -260,7 +267,7 @@ const names = {
     const shot = b.querySelector('.crop').cloneNode(true);
     shot.querySelector('img').removeAttribute('srcset');
     shot.querySelector('img').loading = 'eager';
-    show(walls[group][i] + ' · пример', shot);
+    show(walls[tiles.dataset.group][i] + ' · пример', shot);
   });
   document.querySelectorAll('[data-film]').forEach(b => b.onclick = () => {
     const video = document.createElement('video');
