@@ -4,7 +4,7 @@ import base64
 import hashlib
 from datetime import UTC, datetime, tzinfo
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -210,7 +210,11 @@ class PaymentService:
         Returns:
             Created or existing Payment object
         """
-        # Idempotency check
+        # The external ID index is not unique. Take the transaction lock BEFORE
+        # the separate READ COMMITTED lookup so a racing retry sees the winner.
+        await self.db.scalar(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(paym_ext_id, 0)))
+        )
         existing = await self.get_payment_by_ext_id(paym_ext_id)
         if existing:
             if (
@@ -218,7 +222,17 @@ class PaymentService:
                 or existing.terminal_id != terminal.id
             ):
                 raise ValueError("Payment belongs to another terminal identity")
+            if (existing.paym_amount, existing.paym_tsp_code, existing.pay_type_id) != (
+                amount,
+                tsp_code,
+                pay_type_id,
+            ):
+                raise ValueError("Payment details do not match external ID")
             return existing
+
+        # Queued, distinct payments may update the same daily balance. The
+        # two-int advisory key space is separate from the external ID above.
+        await self.db.scalar(select(func.pg_advisory_xact_lock(0x504159, terminal.id)))
 
         # Get TSP
         tsp = await self.get_tsp_by_code(tsp_code)
@@ -304,7 +318,7 @@ class PaymentService:
             payment_datetime=payment_datetime,
         )
 
-        await self.db.commit()
+        # The caller commits payment, balance and gauge together.
         return payment
 
     async def _update_balance(

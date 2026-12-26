@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     ca_issuing_key_password: SecretStr = SecretStr("")
     ca_issuing_key_password_file: str = ""
     database_url: str = ""
+    db_pool_timeout_seconds: float = Field(default=2, gt=0, le=10)
+    db_connect_timeout_seconds: int = Field(default=2, gt=0, le=5)
+    db_command_timeout_seconds: float = Field(default=10, gt=0, le=60)
     # Per worker; FM cannot consume the payment engine's pool.
     file_manager_db_pool_size: int = Field(default=2, ge=1, le=5)
     file_manager_db_pool_timeout_seconds: float = Field(default=1, gt=0, le=5)

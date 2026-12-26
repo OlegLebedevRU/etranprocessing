@@ -4,10 +4,11 @@ import logging
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db
+from app.database import DatabaseUnavailable, get_db, temporary_failure
 from app.dependencies import get_current_terminal
 from app.logging_config import payment_logger
 from app.models import Terminal, TerminalGaugeState
@@ -82,6 +83,7 @@ async def payment(
 
     # Route by function
     if function == "payment":
+        request.state.payment_ext_id = paym_ext_id
         return await _handle_payment(params, terminal, db)
     elif function == "check":
         return await _handle_check(params, terminal, db)
@@ -151,7 +153,11 @@ async def _handle_payment(
             )
             .on_conflict_do_update(
                 index_elements=["device_id"],
-                set_={"last_payment_at": payment.paym_datetime},
+                set_={
+                    "last_payment_at": func.greatest(
+                        TerminalGaugeState.last_payment_at, payment.paym_datetime
+                    )
+                },
             )
         )
         await db.execute(stmt)
@@ -163,8 +169,12 @@ async def _handle_payment(
     except ValueError as e:
         payment_logger.warning(f"VALIDATION_ERROR: ext_id={paym_ext_id}, error={e}")
         return error_response(paym_ext_id, str(e))
-    except Exception as e:  # noqa: BLE001
-        payment_logger.error(f"ERROR: ext_id={paym_ext_id}, error={e}", exc_info=True)
+    except Exception as e:
+        if isinstance(e, DatabaseUnavailable) or temporary_failure(e):
+            raise DatabaseUnavailable from e
+        payment_logger.error(
+            "ERROR: ext_id=%s, error=%s", paym_ext_id, type(e).__name__
+        )
         return error_response(paym_ext_id, "Internal server error")
 
 

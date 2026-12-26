@@ -1,13 +1,14 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from xml.sax.saxutils import escape
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 from app.config import settings
-from app.database import engine
+from app.database import DatabaseUnavailable, engine
 from app.file_manager_database import engine as fm_engine
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,31 @@ def _xml_error_response(status_code: int, detail: str) -> Response:
         content=content,
         status_code=status_code if status_code == 401 else 200,
         media_type="application/xml",
+    )
+
+
+@app.exception_handler(DatabaseUnavailable)
+async def database_unavailable(request: Request, exc: DatabaseUnavailable):
+    headers = {"Retry-After": "5", "Cache-Control": "no-store"}
+    path = request.url.path
+    if path.startswith(("/api/licensebilling", "/licensebilling")):
+        # Preserve the terminal's existing HTTP 200 / XML infrastructure error.
+        response = _xml_error_response(503, "Service temporarily unavailable")
+        response.headers.update(headers)
+        return response
+    if path.startswith(("/api/payment", "/api/gategauge", "/api/techgate")):
+        ext_id = escape(getattr(request.state, "payment_ext_id", "")[:20])
+        ref = f"<PaymExtId>{ext_id}</PaymExtId>" if ext_id else ""
+        return Response(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f"<Response><Result>ERROR</Result>{ref}"
+            "<Description>Service temporarily unavailable</Description></Response>",
+            status_code=503,
+            headers=headers,
+            media_type="application/xml",
+        )
+    return JSONResponse(
+        {"detail": "database_unavailable"}, status_code=503, headers=headers
     )
 
 
