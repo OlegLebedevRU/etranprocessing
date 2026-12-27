@@ -197,7 +197,8 @@
     cameras: ['Рампа 02', 'Склад А', 'Упаковка', 'Въезд'],
     screens: ['Диспетчерская', 'Зона приёмки', 'Комплектация', 'Отгрузка'],
   };
-  const src = name => 'images/studio/' + name + '.webp';
+  const mediaVersion = new URL(document.currentScript.src).search;
+  const src = name => 'images/studio/' + name + '.webp' + mediaVersion;
   const viewer = document.querySelector('#viewer');
   const media = document.querySelector('#media');
   const preview = document.querySelector('.preview button[data-zoom]');
@@ -210,7 +211,7 @@
     button.dataset.zoom = name;
     button.setAttribute('aria-label', 'Увеличить пример «' + names[name] + '»');
     const image = button.querySelector('img');
-    image.srcset = 'images/studio/' + name + '-sm.webp 800w, ' + src(name) + ' 1600w';
+    image.srcset = src(name + '-sm') + ' 800w, ' + src(name) + ' 1600w';
     image.src = src(name);
     image.alt = names[name] + ' · демонстрационный пример';
   }
@@ -236,9 +237,8 @@
     tiles.querySelectorAll('button').forEach((b, i) => {
       b.querySelector('b').textContent = walls[name][i];
       const image = b.querySelector('img');
-      image.srcset = 'images/studio/' + name + '-sm.webp 800w, ' + src(name) + ' 1600w';
-      image.sizes = '(max-width: 760px) 100vw, 1300px';
-      image.src = src(name);
+      image.srcset = src(name + '-sm') + ' 800w, ' + src(name) + ' 1600w';
+      image.src = src(name + '-sm');
     });
     document.querySelector('.all').dataset.zoom = name;
   }
@@ -266,6 +266,7 @@
   tiles.querySelectorAll('button').forEach((b, i) => b.onclick = () => {
     const shot = b.querySelector('.crop').cloneNode(true);
     shot.querySelector('img').removeAttribute('srcset');
+    shot.querySelector('img').src = src(tiles.dataset.group);
     shot.querySelector('img').loading = 'eager';
     show(walls[tiles.dataset.group][i] + ' · пример', shot);
   });
@@ -273,13 +274,13 @@
     const video = document.createElement('video');
     video.controls = true;
     video.playsInline = true;
-    video.poster = 'images/studio/overview.jpg';
-    video.src = 'images/studio/overview-23.mp4';
+    video.poster = 'images/studio/overview.jpg' + mediaVersion;
+    video.src = 'images/studio/overview-23.mp4' + mediaVersion;
     const track = document.createElement('track');
     track.kind = 'captions';
     track.srclang = 'ru';
     track.label = 'Русский';
-    track.src = 'images/studio/overview-23.vtt';
+    track.src = 'images/studio/overview-23.vtt' + mediaVersion;
     video.append(track);
     show('L4Desk · обзор сервиса', video);
     video.play().catch(() => { /* The native play control remains available. */ });

@@ -1,5 +1,11 @@
 # L4Desk landing — nginx + certbot in a single container
 # Build context = repository root (l4desk-landing/)
+FROM node:24-alpine AS build
+WORKDIR /app
+COPY site/ site/
+COPY docker/build.mjs ./
+RUN node build.mjs
+
 FROM nginx:1.27-alpine
 
 RUN apk add --no-cache certbot tzdata openssl \
@@ -7,7 +13,7 @@ RUN apk add --no-cache certbot tzdata openssl \
 
 COPY docker/nginx.conf /etc/nginx/nginx.conf
 COPY docker/entrypoint.sh /entrypoint.sh
-COPY site/ /usr/share/nginx/html/
+COPY --from=build /app/dist/ /usr/share/nginx/html/
 
 RUN chmod +x /entrypoint.sh \
     && chown -R nginx:nginx /usr/share/nginx/html /var/www/certbot
