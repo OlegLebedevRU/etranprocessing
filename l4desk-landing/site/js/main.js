@@ -303,3 +303,38 @@
     goal('enterprise_interest');
   };
 })();
+
+// Same-origin performance sample. No URL, referrer, identifiers or cookies.
+;(() => {
+  if (location.protocol !== 'https:' || !['platerra.ru','leo4.ru','l4desk.ru'].includes(location.hostname) ||
+      navigator.webdriver || navigator.doNotTrack === '1' || navigator.globalPrivacyControl ||
+      document.visibilityState !== 'visible' || !window.PerformanceObserver) return;
+  const nav = performance.getEntriesByType('navigation')[0];
+  if (!nav || nav.type === 'back_forward' || nav.activationStart > 0) return;
+  let largest = 0;
+  let sent = false;
+  const observer = new PerformanceObserver(list => {
+    for (const entry of list.getEntries()) largest = entry.startTime;
+  });
+  if (PerformanceObserver.supportedEntryTypes?.includes('largest-contentful-paint')) {
+    observer.observe({type:'largest-contentful-paint', buffered:true});
+  }
+  const elapsed = ms => Math.min(120000, Math.max(0, Math.round(ms || 0)));
+  const group = location.pathname === '/' ? 0 : location.pathname.startsWith('/solutions/') ? 1 :
+    location.pathname.startsWith('/cases/') ? 2 : location.pathname === '/contacts/' ? 3 : 4;
+  function report() {
+    if (sent) return;
+    sent = true;
+    for (const entry of observer.takeRecords()) largest = entry.startTime;
+    observer.disconnect();
+    const first = performance.getEntriesByName('first-contentful-paint')[0]?.startTime;
+    const values = [group, innerWidth < 768 ? 1 : 0, nav.domainLookupEnd - nav.domainLookupStart,
+      nav.connectEnd - nav.connectStart, nav.secureConnectionStart ? nav.connectEnd - nav.secureConnectionStart : 0,
+      nav.responseStart, first, largest, nav.loadEventEnd];
+    fetch('/__perf', { method:'POST', credentials:'omit', referrerPolicy:'no-referrer', mode:'same-origin',
+      cache:'no-store', keepalive:true, headers:{'X-Page-Perf':values.map(elapsed).join(',')} }).catch(() => {});
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') report(); });
+  window.addEventListener('pagehide', report, {once:true});
+  setTimeout(report, 15000);
+})();
