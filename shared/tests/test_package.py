@@ -13,10 +13,10 @@ ROOT = Path(__file__).parents[1]
 
 
 def test_source_package_provenance():
-    for name in ("package-source-v039.json", "schema-v039.json", "schema-v039.md"):
+    for name in ("package-source-v040.json", "schema-v040.json", "schema-v040.md"):
         assert b"\r\n" not in (ROOT / "docs" / "l4desk" / name).read_bytes()
     manifest = json.loads(
-        (ROOT / "docs" / "l4desk" / "package-source-v039.json").read_text(
+        (ROOT / "docs" / "l4desk" / "package-source-v040.json").read_text(
             encoding="utf-8"
         )
     )
@@ -53,6 +53,7 @@ def test_wheel_sdist_metadata_and_isolated_import(tmp_path):
     with zipfile.ZipFile(wheel) as package:
         names = package.namelist()
         assert "etranprocessing_db/l4desk.py" in names
+        assert "etranprocessing_db/assistant.py" in names
         assert "etranprocessing_db/models/finance.py" in names
         assert all(
             name.startswith(
@@ -69,6 +70,7 @@ def test_wheel_sdist_metadata_and_isolated_import(tmp_path):
     with tarfile.open(sdist) as package:
         names = package.getnames()
         assert f"etranprocessing_db-{version}/docs/l4desk/schema-v1.json" in names
+        assert f"etranprocessing_db-{version}/docs/l4desk/schema-v040.json" in names
         assert f"etranprocessing_db-{version}/etranprocessing_db/models/iot.py" in names
         assert not any(
             ".venv" in name or "handoffs" in name or "etranprocessing_gauge" in name

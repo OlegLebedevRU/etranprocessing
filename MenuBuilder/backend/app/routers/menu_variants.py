@@ -90,6 +90,15 @@ async def duplicate_variant(
 ):
     org_id = resolve_org_id(user)
 
+    variant = await copy_variant(db, org_id, data)
+    await db.commit()
+    await db.refresh(variant)
+    return variant
+
+
+async def copy_variant(
+    db: AsyncSession, org_id: int, data: MenuVariantDuplicate
+) -> MenuVariant:
     source = await db.get(
         MenuVariant,
         data.source_variant_id,
@@ -160,6 +169,5 @@ async def duplicate_variant(
             )
             db.add(new_service)
 
-    await db.commit()
-    await db.refresh(new_variant)
+    await db.flush()
     return new_variant

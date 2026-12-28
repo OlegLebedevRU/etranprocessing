@@ -20,6 +20,7 @@ dependencies = [
     "jsonschema==4.26.0",
     "cryptography>=44.0.0",
     "aio-pika>=9.5,<11",
+    "yandex-ai-studio-sdk==0.22.1",
 ]
 
 [tool.pytest.ini_options]

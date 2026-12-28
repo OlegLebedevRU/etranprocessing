@@ -36,6 +36,8 @@ ENV/
 .env.local
 .env.*.local
 s3_cloud_ru.env
+/yandex_ai.env
+/yandex_ai.env.*
 sw_sign.env
 sw_sign.env.bak
 ProcessingBackend/issuer_key_pass.env

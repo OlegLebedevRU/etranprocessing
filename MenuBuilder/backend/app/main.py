@@ -173,11 +173,13 @@ async def csrf_protection_middleware(request: Request, call_next):
 from app.routers import (
     admin_device_events,
     admin_identity_changes,
+    ai_assistant,
     cameras,
     certificate_renewal,
 )
 
 app.include_router(admin_identity_changes.router)
+app.include_router(ai_assistant.router)
 
 app.include_router(admin_mqtt.router)
 app.include_router(admin_device_events.router)

@@ -1,0 +1,32 @@
+.ai-page.console-page {--bg:#f4f7fb;--text:#172d47;--bar:#fff;--line:#dbe4ed;--muted:#54708d;--green:#00675e;background:var(--bg);color:var(--text);min-height:520px}
+.ai-page .cp-body aside {background:white}
+.ai-page .cp-body aside :is(input,button),.ai-page .cp-list button strong {color:#223954}
+.ai-page .cp-list button small,.ai-page .cp-list button span,.ai-page small {color:#526a80}
+.ai-page .cp-body aside button[aria-current=true],.ai-page.console-page button:is(:enabled:hover,[aria-expanded=true],[aria-pressed=true]) {background:#e2f2ef;color:#00665d}
+.ai-page .cp-bar>strong {display:flex;align-items:center;gap:8px}
+.ai-page .cp-bar>span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:42%}
+.ai-welcome {align-items:center;justify-content:center;text-align:center;padding:20px}
+.ai-welcome>.anticon {font-size:38px;color:#007a6c}
+.ai-welcome p {max-width:44ch;margin:0 auto 20px}
+.ai-page h2 {font-size:clamp(18px,2vw,24px);font-weight:600;letter-spacing:-.4px;margin:12px 0}
+.ai-chat {background:var(--bg)}
+.ai-page .ai-tools,.ai-compose>div {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.ai-tools {padding:8px 14px;border-bottom:1px solid var(--line);background:#fff;font-size:13px}
+.ai-tools>span:first-child {margin-right:auto}
+.ai-page select,.ai-info input:not([type=checkbox]) {max-width:100%;width:min(235px,100%);background:#fff;border:1px solid #ccd9e5;color:inherit;border-radius:7px;padding:7px;font:inherit}
+.ai-flow {overflow-y:auto;flex:1;min-height:0;padding:16px max(16px,calc((100% - 780px)/2));overflow-wrap:anywhere}
+.ai-flow article {margin-bottom:20px}
+.ai-question,.ai-answer {white-space:pre-wrap;line-height:1.55}
+.ai-question {margin:0 0 16px auto;width:fit-content;max-width:86%;background:#dfefec;padding:11px 16px;border-radius:16px 16px 2px 16px}
+.ai-answer {margin:5px 0 10px}
+.ai-page .ai-info {background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;margin:6px;overflow:auto;max-height:42vh;flex-shrink:0}
+.ai-info>* {margin:4px}
+.ai-info pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-quick {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:10px;margin-top:18px}
+.ai-page .ai-quick button,.ai-page .ai-welcome button {padding:14px;background:white;border:1px solid var(--line);text-align:left;justify-content:start}
+.ai-compose {background:white;border-top:1px solid var(--line);padding:10px max(14px,calc((100% - 780px)/2))}
+.ai-compose textarea {border:1px solid #c9d8e6;border-radius:10px;color:inherit;background:white;resize:vertical;min-width:0;flex:1;font:inherit;padding:10px}
+.ai-page button.ai-primary {background:#006b61;color:white;padding:10px 15px}
+.ai-page.console-page button.ai-primary:enabled:hover {background:#00564e;color:white}
+.ai-compose small {display:block;margin-top:6px}
+@media(max-width:760px){.ai-page .cp-body aside{max-height:32%}.ai-page .ai-tools{gap:4px;padding:4px 8px}.ai-tools select{width:125px}.ai-tools>span:first-child{display:none}.ai-flow{padding:10px}.ai-quick{gap:5px}.ai-page .ai-quick button{padding:9px}.ai-compose small{font-size:11px}}

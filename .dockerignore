@@ -8,6 +8,7 @@
 !ProcessingBackend/backend/
 !ProcessingBackend/backend/**
 **/.env*
+**/yandex_ai.env*
 **/*_pass.env*
 **/issuer-secrets
 **/.venv

@@ -10,6 +10,17 @@ from app.schema_compatibility import REQUIRED_ALEMBIC_REVISION
 
 
 class Settings(BaseSettings):
+    ai_assistant_enabled: bool = False
+    ai_organizations: list[int] = []
+    yandex_ai_folder_id: str = ""
+    yandex_ai_api_key: str = Field(default="", repr=False)
+    yandex_ai_model: str = Field(default="", max_length=255)
+    ai_messages_per_minute: int = Field(default=5, ge=1, le=60)
+    ai_messages_per_hour: int = Field(default=30, ge=1, le=600)
+    ai_messages_per_day: int = Field(default=100, ge=1, le=5000)
+    ai_tenant_parallel: int = Field(default=3, ge=1, le=50)
+    ai_global_parallel: int = Field(default=10, ge=1, le=100)
+    ai_max_output_tokens: int = Field(default=1024, ge=128, le=2048)
     video_contract_v2_enabled: bool = False
     video_test_camera_sns: list[str] = []
     video_proxy_rtp_port: int = Field(default=0, ge=0, le=65535)

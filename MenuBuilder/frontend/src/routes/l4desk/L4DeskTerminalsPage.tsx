@@ -23,6 +23,7 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import {
   CodeOutlined,
+  RobotOutlined,
   DesktopOutlined,
   EditOutlined,
   FolderOutlined,
@@ -208,6 +209,7 @@ export default function L4DeskTerminalsPage() {
   const actions = (r: TerminalSettingsItem) => {
     const disabled = !r.is_active || !!r.user_disabled || !!r.iot_blocked || r.subscription?.allowed !== true;
     return <Space size={4} wrap>
+      {canChangeTerminals && <Tooltip title="AI Assistant"><Button disabled={!r.is_active || !!r.user_disabled} aria-label={`AI Assistant ${r.device_id}`} icon={<RobotOutlined />} onClick={() => navigate(`/assistant?device_id=${r.device_id}`)} /></Tooltip>}
       <Tooltip title="Консоль"><Button disabled={disabled} aria-label={`Консоль ${r.device_id}`} icon={<CodeOutlined />} onClick={() => navigate(`/console?device_id=${r.device_id}`)} /></Tooltip>
       <Tooltip title="Экран терминала"><Button disabled={disabled} aria-label={`Экран терминала ${r.device_id}`} icon={<DesktopOutlined />} onClick={() => navigate(`/video?device_id=${r.device_id}`)} /></Tooltip>
       <Tooltip title="Файловый менеджер"><Button disabled={disabled} aria-label={`Файловый менеджер ${r.device_id}`} icon={<FolderOutlined />} onClick={() => navigate(`/files?device_id=${r.device_id}`)} /></Tooltip>
@@ -225,7 +227,7 @@ export default function L4DeskTerminalsPage() {
     { title: "Терминал / адрес", key: "terminal", render: (_, r) => identity(r) },
     { title: "Доступ и связь", key: "status", width: 210, render: (_, r) => status(r) },
     { title: "Подписка / версия", key: "activation", width: 170, render: (_, r) => activation(r) },
-    { title: "Действия", key: "actions", width: 190, render: (_, r) => actions(r) },
+    { title: "Действия", key: "actions", width: 235, render: (_, r) => actions(r) },
   ];
 
   return (

@@ -11,6 +11,7 @@ import {
   MenuUnfoldOutlined,
   LogoutOutlined,
   ApiOutlined,
+  RobotOutlined,
   ControlOutlined,
   ClusterOutlined,
   DesktopOutlined,
@@ -167,6 +168,11 @@ function AppLayoutBody() {
     }
   }
 
+  if (!isPlatformMode && [1, 3, 5].includes(currentUser?.role_id ?? 0)) {
+    navItems = [...navItems];
+    navItems.splice(1, 0, { key: "assistant", icon: <RobotOutlined />, label: "AI Assistant" });
+  }
+
   if (isSuperuser && !navItems.some(item => item.key === "admin")) {
     navItems.push({ key: "admin", icon: <ControlOutlined />, label: "Администрирование" });
   }
@@ -269,6 +275,7 @@ function AppLayoutBody() {
         <Header
           style={{
             padding: isXs ? "0 8px" : "0 16px",
+            overflowX: isXs && segment === "assistant" ? "auto" : undefined,
             background: token.colorBgContainer,
             display: "flex",
             alignItems: "center",
@@ -335,7 +342,7 @@ function AppLayoutBody() {
         </Header>
         <Content style={{ padding: isCameraRoute ? 6 : isVideoRoute ? 8 : isXs ? 8 : 16 }}>
           {isPlatformMode &&
-          ["monitoring", "menu", "reports", "billing", "integrations", "licenses", "console", "mcp"].includes(segment) ? (
+          ["monitoring", "menu", "reports", "billing", "integrations", "licenses", "console", "assistant", "mcp"].includes(segment) ? (
             <div
               style={{
                 textAlign: "center",
@@ -350,7 +357,7 @@ function AppLayoutBody() {
               </Typography.Text>
             </div>
           ) : (
-            <Outlet />
+            <Outlet context={navProfile} />
           )}
         </Content>
       </Layout>
