@@ -3,7 +3,9 @@ import { ConsoleSession } from "../../utils/consoleSession";
 import { fmJoin, fmWithinRoot } from "../files/navigation";
 import { waitForFileState } from "../files/session";
 
-export const roots = ["C:\\platerra\\custom", "C:\\postomat\\custom"];
+export const roots = ["C", "D"].flatMap(drive =>
+  ["platerra", "postomat"].map(folder => drive + ":\\" + folder + "\\custom")
+);
 const limit = 32 * 1024;
 export function permitted(entry: FmEntry) {
   return !entry.directory && Number.isSafeInteger(entry.size_bytes) && entry.size_bytes > 0 &&

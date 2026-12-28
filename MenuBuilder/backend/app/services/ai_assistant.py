@@ -349,14 +349,58 @@ async def generate(turn: AssistantTurn, messages: list[dict], tools: dict) -> An
     return response[0]
 
 
+def report_requests(prompt: str) -> set[str]:
+    """A previous answer is never evidence for a new report request."""
+    patterns = {
+        "inkass": r"\bинкассац",
+        "payments": r"\b(?:плат[её]ж|оплат[аыу])",
+        "balance": r"\bбаланс",
+    }
+    return {
+        name
+        for name, pattern in patterns.items()
+        if re.search(pattern, prompt, re.IGNORECASE)
+    }
+
+
+def report_fallback(prompt: str, requested: set[str]) -> tuple[str, dict] | None:
+    # Only use a complete unambiguous ISO range. Never guess a missing boundary.
+    matches = re.findall(r"\b\d{4}-\d{2}-\d{2}\b", prompt)
+    if (
+        len(requested) != 1
+        or len(matches) != 2
+        or not re.search(
+            r"\b\d{4}-\d{2}-\d{2}\s+(?:по|до|—|-)\s+\d{4}-\d{2}-\d{2}\b",
+            prompt,
+            re.IGNORECASE,
+        )
+    ):
+        return None
+    try:
+        start, end = map(date.fromisoformat, matches)
+    except ValueError:
+        return None
+    name = next(iter(requested))
+    args = {"start": start.isoformat(), "end": end.isoformat()}
+    if name == "payments":
+        if re.search(r"по (дням|датам)", prompt, re.IGNORECASE):
+            args["group"] = "day"
+        elif re.search(r"по (услугам|сервисам)", prompt, re.IGNORECASE):
+            args["group"] = "service"
+    return name, args
+
+
 async def respond(
     turn: AssistantTurn, user: dict, classic: bool, today: date, history: list[dict]
 ) -> None:
     tools = {**COMMON, **(CLASSIC if classic else {})}
+    requested = report_requests(turn.prompt) if classic else set()
     policy = (
         """Суммы в копейках переводи в рубли. Создание копии требует подтверждения.
 Другой терминал допускается только как явно указанный источник меню.
-Для периода по умолчанию возьми сегодня. Для сравнения верни необходимые вызовы сразу."""
+Для периода по умолчанию возьми сегодня. Для сравнения верни необходимые вызовы сразу.
+Для каждого нового запроса отчёта обязательно вызови функцию, даже если раньше уже обсуждались суммы.
+Не считай отсутствие сведений в истории отсутствием операций. Нулевая сумма тоже является записью."""
         if classic
         else """Режим L4Desk. Допустимы только общая диагностика Windows и срок сертификата устройства.
 Отклоняй вопросы о меню, платежах, отчётах, лицензиях, файлах и настройках приложений.
@@ -378,12 +422,22 @@ async def respond(
     calls = list(choice.tool_calls or [])
     if len(calls) > 3:
         raise ValueError("Too many functions")
-    results = []
+    invocations = []
     for call in calls:
         f = call.function
         if not f or f.name not in tools:
             raise ValueError("Unexpected function")
-        args = tools[f.name][0].model_validate(f.arguments)
+        invocations.append((f.name, f.arguments))
+    if requested and not invocations:
+        fallback = report_fallback(turn.prompt, requested)
+        if fallback:
+            invocations.append(fallback)
+    if requested and not requested.issubset({name for name, _ in invocations}):
+        turn.answer = "Отчёт не получен. Укажите вид отчёта и период с ГГГГ-ММ-ДД по ГГГГ-ММ-ДД (до 31 дня)."
+        return
+    results = []
+    for name, arguments in invocations:
+        args = tools[name][0].model_validate(arguments)
         if (
             isinstance(args, Menu)
             and args.source_device not in (0, turn.device_id)
@@ -391,17 +445,17 @@ async def respond(
         ):
             raise HTTPException(422, "Явно укажите номер терминала-источника в вопросе")
         if any(
-            previous["name"] == f.name
+            previous["name"] == name
             and (
-                previous["args"] == f.arguments
-                or f.name not in ("payments", "inkass", "balance")
+                previous["args"] == arguments
+                or name not in ("payments", "inkass", "balance")
             )
             for previous in results
         ):
             continue
-        data, action = await execute(user, turn, f.name, args)
+        data, action = await execute(user, turn, name, args)
         turn.actions = [*turn.actions, action]
-        results.append({"name": f.name, "args": f.arguments, "data": data})
+        results.append({"name": name, "args": arguments, "data": data})
     if results:
         # A separate, tool-free completion bounds the entire turn to two requests.
         facts = json.dumps(results, ensure_ascii=False, default=str)

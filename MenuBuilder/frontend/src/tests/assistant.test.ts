@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { decodeConfig, diskProbe, parseDisk, permitted } from "../routes/assistant/diagnostics";
+import { decodeConfig, diskProbe, inspectConfig, parseDisk, permitted, roots } from "../routes/assistant/diagnostics";
 
 describe("Assistant passive checks", () => {
+  it("restricts preview to the four Classic directories before starting a session", async () => {
+    expect(roots).toEqual(["C:\\platerra\\custom", "C:\\postomat\\custom", "D:\\platerra\\custom", "D:\\postomat\\custom"]);
+    for (const root of ["D:\\", "E:\\platerra\\custom", "D:\\postomat\\custom\\.."]) {
+      await expect(inspectConfig(1, root, new AbortController().signal)).rejects.toThrow("root");
+    }
+  });
   it("allows only small direct config files", () => {
     const file = { name: "Settings.XML", directory: false, size_bytes: 32768 };
     expect(permitted(file)).toBe(true);

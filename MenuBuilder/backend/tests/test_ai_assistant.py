@@ -137,6 +137,50 @@ async def test_chat_dedup_scope_limit_and_usage(database, monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_report_requires_evidence_even_in_follow_up(database, monkeypatch):
+    async def generate(turn, messages, tools):
+        if tools:
+            return SimpleNamespace(content="Инкассации не найдены", tool_calls=[])
+        assert '"sum_minor": 0' in messages[-1]["content"]
+        return SimpleNamespace(
+            content="Инкассация 24 августа, сумма 0 ₽", tool_calls=[]
+        )
+
+    async def inkass(**kwargs):
+        assert kwargs["device_ids"] == "22" and kwargs["org_id"] == 41
+        assert kwargs["date_from"] == "2026-08-01"
+        assert kwargs["date_to"] == "2026-08-31"
+        return {
+            "total": 1,
+            "items": [{"sn": "one", "inkass_datetime": "2026-08-24", "total_sum": 0}],
+        }
+
+    monkeypatch.setattr(ai, "generate", generate)
+    monkeypatch.setattr(ai.reports, "get_inkass_report", inkass)
+    body = request().model_copy(
+        update={"prompt": "Покажи последнюю инкассацию за месяц"}
+    )
+    first = await api.ask(22, body, USER)
+    assert first["answer"].startswith("Отчёт не получен")
+    second = await api.ask(
+        22,
+        body.model_copy(
+            update={
+                "id": uuid4(),
+                "prompt": "Покажи инкассации с 2026-08-01 по 2026-08-31",
+            }
+        ),
+        USER,
+    )
+    assert second["actions"][0]["kind"] == "inkass"
+    assert "24 августа" in second["answer"]
+    assert ai.report_fallback("с 2026-02-31 по 2026-03-01", {"balance"}) is None
+    assert (
+        ai.report_fallback("с 2026-08-01 по 2026-08-31", {"payments", "inkass"}) is None
+    )
+
+
+@pytest.mark.anyio
 async def test_confirmation_only_once(database, monkeypatch):
     async def generate(turn, messages, tools):
         call = SimpleNamespace(function=SimpleNamespace(name="clone", arguments={}))

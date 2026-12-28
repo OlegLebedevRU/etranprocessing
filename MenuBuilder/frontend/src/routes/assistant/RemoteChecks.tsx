@@ -34,6 +34,8 @@ export function RemoteChecks({mode, number, sn, org, session, compose, close}: P
       }
     } catch (e) {
       fail(mode==="disk" && e instanceof Error ? e.message :
+        e instanceof Error && (e.message==="directory" || e.message==="root") ?
+        "Каталог не найден или недоступен. Выберите другой путь на диске C или D." :
         "Проверка не завершена. Проверьте права, доступные каталоги и занятость сеанса в разделе «Файлы».");
     } finally { controller.current = null; setBusy(false); }
   }
