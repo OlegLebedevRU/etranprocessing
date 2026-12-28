@@ -139,12 +139,8 @@ async def test_chat_dedup_scope_limit_and_usage(database, monkeypatch):
 @pytest.mark.anyio
 async def test_report_requires_evidence_even_in_follow_up(database, monkeypatch):
     async def generate(turn, messages, tools):
-        if tools:
-            return SimpleNamespace(content="Инкассации не найдены", tool_calls=[])
-        assert '"sum_minor": 0' in messages[-1]["content"]
-        return SimpleNamespace(
-            content="Инкассация 24 августа, сумма 0 ₽", tool_calls=[]
-        )
+        assert tools
+        return SimpleNamespace(content="Инкассации не найдены", tool_calls=[])
 
     async def inkass(**kwargs):
         assert kwargs["device_ids"] == "22" and kwargs["org_id"] == 41
@@ -173,11 +169,59 @@ async def test_report_requires_evidence_even_in_follow_up(database, monkeypatch)
         USER,
     )
     assert second["actions"][0]["kind"] == "inkass"
-    assert "24 августа" in second["answer"]
+    assert "2026-08-24 · 0,00 ₽" in second["answer"]
     assert ai.report_fallback("с 2026-02-31 по 2026-03-01", {"balance"}) is None
     assert (
         ai.report_fallback("с 2026-08-01 по 2026-08-31", {"payments", "inkass"}) is None
     )
+
+
+def test_report_currency_units_and_aggregates():
+    dates = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
+    balance = {
+        **dates,
+        "days_minor": [
+            {
+                "2026-09-04": {"amount": 40000, "count": 2},
+                "2026-09-05": {"amount": 39000, "count": 3},
+            }
+        ],
+    }
+    result = ai.report_text("balance", balance, summary=True)
+    assert result.endswith("операций: 5 · 790,00 ₽")
+    assert "400,00" not in result
+    inkass = {**dates, "count": 1, "last_10": [{"date": "2026-09-04", "rubles": 400}]}
+    assert "400,00 ₽" in ai.report_text("inkass", inkass, summary=False)
+    payments = {
+        **dates,
+        "group": "day",
+        "rows": [["2026-09-04", 2, 123456], ["2026-09-05", 1, -5]],
+    }
+    result = ai.report_text("payments", payments, summary=False)
+    assert "-0,05 ₽" in result and "1 234,51 ₽" in result
+    payments["top_31"] = True
+    assert "Итого" not in ai.report_text("payments", payments, summary=False)
+
+
+@pytest.mark.anyio
+async def test_current_menu_and_config_followups(database, monkeypatch):
+    async def generate(turn, messages, tools):
+        return SimpleNamespace(content="Уточните", tool_calls=[])
+
+    monkeypatch.setattr(ai, "generate", generate)
+    for prompt, expected in [
+        ("Какое меню сейчас?", "menu"),
+        ("Открой конфиг", "config"),
+    ]:
+        body = request().model_copy(update={"prompt": prompt})
+        assert (await api.ask(22, body, USER))["actions"][0]["kind"] == expected
+        assert not (
+            await api.ask(
+                22,
+                request().model_copy(update={"prompt": prompt}),
+                {**USER, "role_id": 5},
+            )
+        )["actions"]
 
 
 @pytest.mark.anyio

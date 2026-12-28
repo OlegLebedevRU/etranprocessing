@@ -182,7 +182,7 @@ async def report(
             **dates,
             "count": r["total"],
             "last_10": [
-                {"date": i["inkass_datetime"], "sum_minor": i["total_sum"]}
+                {"date": i["inkass_datetime"], "rubles": i["total_sum"]}
                 for i in r["items"]
                 if i["sn"] == term.sn
             ],
@@ -349,6 +349,59 @@ async def generate(turn: AssistantTurn, messages: list[dict], tools: dict) -> An
     return response[0]
 
 
+def money(kopecks: int) -> str:
+    whole, fraction = divmod(abs(kopecks), 100)
+    sign = "-" if kopecks < 0 else ""
+    units = f"{whole:,}".replace(",", " ")
+    return f"{sign}{units},{fraction:02d} ₽"
+
+
+def report_text(name: str, data: dict, *, summary: bool) -> str:
+    """Derive every displayed amount from the report, never from generated text."""
+    if "error" in data:
+        return data["error"]
+    period = f"{data['date_from']} — {data['date_to']}"
+    if name == "inkass":
+        rows = data["last_10"]
+        lines = [f"Инкассации · {period} · записей в отчёте: {data['count']}"]
+        if data["count"] and not rows:
+            lines.append(
+                "Для текущего серийного номера нет совпадений среди последних 10 записей."
+            )
+        for item in rows[:1] if summary else rows:
+            # TechGate sends whole rubles, unlike payments and balance.
+            lines.append(f"{item['date']} · {money(item['rubles'] * 100)}")
+        return "\n".join(lines)
+    if name == "balance":
+        title = "Баланс"
+        values = [
+            (day, row["count"], row["amount"])
+            for days in data["days_minor"]
+            for day, row in sorted(days.items())
+        ]
+    else:
+        title = (
+            "Платежи по статусам" if data["group"] == "state" else "Оплаченные платежи"
+        )
+        values = data["rows"]
+    lines = [f"{title} · {period}"]
+    if not values:
+        return lines[0] + "\nНет записей за этот период."
+    by_state = name == "payments" and data["group"] == "state"
+    if not summary or by_state:
+        for label, count, amount in values:
+            lines.append(f"{label} · операций: {count} · {money(amount)}")
+    if data.get("top_31"):
+        lines.append(
+            "Показана 31 услуга с наибольшими суммами. Итог по всем услугам недоступен."
+        )
+    elif not by_state:
+        count = sum(row[1] for row in values)
+        amount = sum(row[2] for row in values)
+        lines.append(f"Итого · операций: {count} · {money(amount)}")
+    return "\n".join(lines)
+
+
 def report_requests(prompt: str) -> set[str]:
     """A previous answer is never evidence for a new report request."""
     patterns = {
@@ -396,7 +449,7 @@ async def respond(
     tools = {**COMMON, **(CLASSIC if classic else {})}
     requested = report_requests(turn.prompt) if classic else set()
     policy = (
-        """Суммы в копейках переводи в рубли. Создание копии требует подтверждения.
+        """Для фактов о терминале вызывай функцию. Подтверждение требуется только для создания копии.
 Другой терминал допускается только как явно указанный источник меню.
 Для периода по умолчанию возьми сегодня. Для сравнения верни необходимые вызовы сразу.
 Для каждого нового запроса отчёта обязательно вызови функцию, даже если раньше уже обсуждались суммы.
@@ -435,6 +488,15 @@ async def respond(
     if requested and not requested.issubset({name for name, _ in invocations}):
         turn.answer = "Отчёт не получен. Укажите вид отчёта и период с ГГГГ-ММ-ДД по ГГГГ-ММ-ДД (до 31 дня)."
         return
+    if classic and not invocations:
+        prompt = turn.prompt.casefold()
+        if "конфиг" in prompt or "custom" in prompt:
+            invocations.append(("config", {}))
+        elif "меню" in prompt and not set(re.findall(r"\d+", prompt)) - {
+            str(turn.device_id)
+        }:
+            # Never infer a write or an unnamed source device.
+            invocations.append(("menu", {}))
     results = []
     for name, arguments in invocations:
         args = tools[name][0].model_validate(arguments)
@@ -456,6 +518,25 @@ async def respond(
         data, action = await execute(user, turn, name, args)
         turn.actions = [*turn.actions, action]
         results.append({"name": name, "args": arguments, "data": data})
+    formatted = [
+        report_text(
+            result["name"],
+            result["data"],
+            summary=bool(
+                re.search(
+                    r"только итог|последн\w* инкассац", turn.prompt, re.IGNORECASE
+                )
+            ),
+        )
+        for result in results
+        if result["name"] in ("balance", "payments", "inkass")
+    ]
+    if formatted:
+        turn.answer = "\n\n".join(formatted)
+        return
+    if len(results) == 1 and results[0]["name"] == "config":
+        turn.answer = "Нажмите «Просмотр конфигурации», выберите каталог на диске C или D и нажмите «Показать файлы». Содержимое открывается только в браузере."
+        return
     if results:
         # A separate, tool-free completion bounds the entire turn to two requests.
         facts = json.dumps(results, ensure_ascii=False, default=str)
