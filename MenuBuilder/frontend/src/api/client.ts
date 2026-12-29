@@ -97,6 +97,10 @@ client.interceptors.response.use(
         return client(originalRequest);
       } catch (refreshErr) {
         processQueue(refreshErr, null);
+        // A failed refresh during an outage says nothing about session validity.
+        if ((refreshErr as { response?: { status?: number } })?.response?.status !== 401) {
+          return Promise.reject(refreshErr);
+        }
         localStorage.removeItem("mb_token");
         localStorage.removeItem("mb_user");
         notifySessionEvent({ type: "logout" });

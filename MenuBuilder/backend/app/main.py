@@ -45,7 +45,7 @@ from app.routers import (
 )
 from app.schema_compatibility import verify_schema_compatibility
 from app.services.iot_event_consumer import iot_event_consumer
-from app.user_store import get_user_store
+from app.user_store import AuthStoreUnavailable, get_user_store
 
 logging.basicConfig(
     level=logging.INFO,
@@ -130,6 +130,21 @@ async def _lifespan(app: FastAPI):
 
 
 app = FastAPI(title="MenuBuilder API", version="0.2.0", lifespan=lifespan)
+
+
+@app.exception_handler(AuthStoreUnavailable)
+async def auth_store_unavailable(_request: Request, exc: AuthStoreUnavailable):
+    logging.getLogger(__name__).warning(
+        "Auth store unavailable during %s (%s)", exc, type(exc.__cause__).__name__
+    )
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Сервис входа временно недоступен. Повторите попытку позже."
+        },
+        headers={"Retry-After": "30", "Cache-Control": "no-store"},
+    )
+
 
 app.add_middleware(
     CORSMiddleware,

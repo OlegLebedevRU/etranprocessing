@@ -109,6 +109,10 @@ class AbstractUserStore(ABC):
         ...
 
 
+class AuthStoreUnavailable(Exception):
+    """A failed database operation does not establish an invalid identity."""
+
+
 class DatabaseUserStore(AbstractUserStore):
     """Database-backed user store with fallback to config and in-memory cache for bootstrap and offline tests."""
 
@@ -128,8 +132,8 @@ class DatabaseUserStore(AbstractUserStore):
                     user = result.scalar_one_or_none()
                     if user:
                         return self._to_record(user)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Database error fetching user %s: %s", username, exc)
+            except Exception as exc:
+                raise AuthStoreUnavailable("lookup by username") from exc
 
         # Fallback to config users
         rec = await ConfigUserStore().get_by_username(username)
@@ -147,8 +151,8 @@ class DatabaseUserStore(AbstractUserStore):
                     user = result.scalar_one_or_none()
                     if user:
                         return self._to_record(user)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Database error fetching user id %s: %s", user_id, exc)
+            except Exception as exc:
+                raise AuthStoreUnavailable("lookup by id") from exc
 
         # Fallback to config users
         rec = await ConfigUserStore().get_by_id(user_id)
@@ -213,8 +217,8 @@ class DatabaseUserStore(AbstractUserStore):
                     await session.commit()
                     await session.refresh(db_session)
                     return db_session
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Database error creating session: %s", exc)
+            except Exception as exc:
+                raise AuthStoreUnavailable("create session") from exc
 
         # In-memory fallback for offline test environments
         sess_id = self._session_seq
@@ -261,8 +265,8 @@ class DatabaseUserStore(AbstractUserStore):
                         )
                     )
                     return result.scalar_one_or_none()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Database error fetching session: %s", exc)
+            except Exception as exc:
+                raise AuthStoreUnavailable("lookup refresh session") from exc
 
         s = self._in_memory_sessions.get(token_hash)
         if s and not s["is_revoked"] and s["expires_at"] > now:
@@ -293,10 +297,8 @@ class DatabaseUserStore(AbstractUserStore):
                         )
                     )
                     return result.scalar_one_or_none()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Database error fetching session by id %s: %s", session_id, exc
-                )
+            except Exception as exc:
+                raise AuthStoreUnavailable("lookup session by id") from exc
 
         for s in self._in_memory_sessions.values():
             if s["id"] == session_id and not s["is_revoked"] and s["expires_at"] > now:
@@ -388,10 +390,8 @@ class DatabaseUserStore(AbstractUserStore):
                     )
                     await session.commit()
                     return
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Database error rotating session %s: %s", session_id, exc
-                )
+            except Exception as exc:
+                raise AuthStoreUnavailable("rotate session") from exc
 
         old_hash = None
         target_dict = None

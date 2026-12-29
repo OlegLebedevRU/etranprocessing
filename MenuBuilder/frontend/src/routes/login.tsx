@@ -51,6 +51,10 @@ export default function LoginPage() {
         localStorage.setItem("mb_token", result.access_token);
       }
       const currentUser = await refreshUser(true);
+      if (!currentUser) {
+        message.error("Не удалось проверить сессию после входа. Повторите попытку позже.");
+        return;
+      }
       if (result.expires_in) {
         scheduleRefresh(result.expires_in);
       }
