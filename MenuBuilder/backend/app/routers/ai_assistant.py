@@ -21,12 +21,18 @@ from app.models import Org, TerminalMenuBinding
 from app.routers.menu_variants import copy_variant
 from app.schemas import MenuVariantDuplicate
 from app.services.ai_assistant import (
-    classic_allowed,
-    configured,
-    device,
-    menu_info,
+    PLATERRA,
+    REGISTRY,
+    catalog,
+    context,
+    mode,
+    require_mode,
+    resolve,
     respond,
 )
+from app.services.assistant_extensions.base import classic_allowed, device
+from app.services.assistant_extensions.platerra import menu_info
+from app.services.assistant_extensions.yandex import configured
 from app.utils.timezone import resolve_tz
 
 router = APIRouter(prefix="/api/ai", tags=["AI Assistant"])
@@ -35,6 +41,7 @@ log = logging.getLogger(__name__)
 
 class Ask(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    extension_id: str | None = Field(default=None, min_length=1, max_length=64)
     id: UUID
     thread: UUID
     sn: str = Field(min_length=1, max_length=100)
@@ -81,14 +88,21 @@ async def scope(db: AsyncSession, user: dict, number: int):
 
 
 def view(row: Turn) -> dict:
+    marker = mode(row)
+    module = (marker or {}).get("extension_id")
+    ext = REGISTRY.get(module) if module else None
+    archived = marker != context(ext)
     return {
+        "extension_id": module,
+        "extension_version": (marker or {}).get("version"),
+        "archived": archived,
         "id": row.id,
         "thread": row.thread,
         "prompt": row.prompt,
         "answer": row.answer,
         "started": row.started.replace(tzinfo=UTC),
         "status": row.status,
-        "actions": row.actions if row.status == "done" else [],
+        "actions": row.actions[1:] if row.status == "done" and not archived else [],
     }
 
 
@@ -102,19 +116,69 @@ async def history(number: int, user: dict = Depends(actor)):
         return {
             "enabled": configured(org.org_id),
             "classic": classic_allowed(user, org),
+            "extensions": catalog(user, org),
             "turns": [
                 view(row) for row in reversed(rows.all()) if row.status == "done"
             ],
         }
 
 
+async def lock_admission(db: AsyncSession) -> None:
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(404001)"))
+
+
 @router.get("/devices/{number}/config-access")
-async def config_access(number: int, user: dict = Depends(actor)):
+async def config_access(
+    number: int,
+    user: dict = Depends(actor),
+    thread: UUID | None = None,
+    extension_id: str | None = None,
+):
     async with async_session() as db:
-        term, org, _ = await scope(db, user, number)
-        if not classic_allowed(user, org):
-            raise HTTPException(403, "Просмотр конфигурации доступен только в Classic")
+        term, org, owned = await scope(db, user, number)
+        ext = resolve(extension_id, user, org)
+        if ext is not PLATERRA or thread is None:
+            raise HTTPException(403, "Подключите PlaterraTerminal")
+        # A manual preview can precede the first message in a new branch.
+        prior = await db.scalar(owned.where(Turn.thread == thread).limit(1))
+        if prior:
+            require_mode(prior, ext)
         return {"sn": term.sn}
+
+
+@router.post("/devices/{number}/threads/{thread}/close")
+async def close_thread(number: int, thread: UUID, user: dict = Depends(actor)):
+    async with async_session() as db:
+        await lock_admission(db)
+        _, org, owned = await scope(db, user, number)
+        rows = (
+            await db.scalars(owned.where(Turn.thread == thread).with_for_update())
+        ).all()
+        if not rows:
+            raise HTTPException(404, "Диалог не найден")
+        for row in rows:
+            marker = mode(row)
+            if not marker or not marker.get("extension_id"):
+                raise HTTPException(409, "Это не диалог расширения")
+            resolve(marker["extension_id"], user, org)
+            if row.status == "running" and datetime.now(UTC) - row.started.replace(
+                tzinfo=UTC
+            ) < timedelta(seconds=90):
+                raise HTTPException(409, "Дождитесь завершения запроса")
+            if row.status == "running":
+                row.status = "cancelled"
+            row.actions = [
+                {**marker, "closed": True},
+                *[
+                    {**a, "cancelled": True}
+                    if a["kind"] == "clone" and not a.get("created")
+                    else a
+                    for a in row.actions[1:]
+                ],
+            ]
+        await db.commit()
+        return {"closed": True}
 
 
 async def admit(db: AsyncSession, user: dict, now: datetime) -> None:
@@ -175,8 +239,12 @@ async def ask(number: int, body: Ask, user: dict = Depends(actor)):
         term, org, owned = await scope(db, user, number)
         if body.sn != term.sn:
             raise HTTPException(409, "Изменилось устройство. Обновите список.")
-        if db.get_bind().dialect.name == "postgresql":
-            await db.execute(text("SELECT pg_advisory_xact_lock(404001)"))
+        await lock_admission(db)
+        ext = resolve(body.extension_id, user, org)
+        branch = owned.where(Turn.thread == body.thread)
+        first = await db.scalar(branch.limit(1))
+        if first:
+            require_mode(first, ext)
         previous = await db.get(Turn, body.id)
         if previous:
             if (
@@ -185,6 +253,7 @@ async def ask(number: int, body: Ask, user: dict = Depends(actor)):
                 and previous.thread == body.thread
                 and await db.scalar(owned.where(Turn.id == body.id))
             ):
+                require_mode(previous, ext)
                 return view(previous)
             raise HTTPException(409, "Этот запрос уже принят")
         now = datetime.now(UTC)
@@ -196,15 +265,10 @@ async def ask(number: int, body: Ask, user: dict = Depends(actor)):
             .order_by(Turn.started.desc())
             .limit(3)
         )
-        context = []
-        for item in reversed(recent.all()):
-            context.extend(
-                [
-                    {"role": "user", "content": item.prompt[:500]},
-                    {"role": "assistant", "content": item.answer[:900]},
-                ]
-            )
+        history_rows = list(recent.all())
+        available = catalog(user, org)
         turn = Turn(
+            actions=[context(ext)],
             id=body.id,
             classic=classic,
             thread=body.thread,
@@ -222,7 +286,16 @@ async def ask(number: int, body: Ask, user: dict = Depends(actor)):
         await db.commit()
     try:
         async with asyncio.timeout(60):
-            await respond(turn, user, classic, today, context)
+            await respond(turn, user, ext, today, history_rows, available)
+        async with async_session() as check:
+            current, organization, _ = await scope(check, user, number)
+            if (
+                current.id != turn.terminal_id
+                or current.sn != turn.sn
+                or classic_allowed(user, organization) != turn.classic
+            ):
+                raise HTTPException(409, "Изменились условия доступа")
+            require_mode(turn, resolve(body.extension_id, user, organization))
         turn.status = "done"
     except HTTPException:
         turn.status = "rejected"
@@ -237,7 +310,14 @@ async def ask(number: int, body: Ask, user: dict = Depends(actor)):
         if turn.status == "running":
             turn.status = "cancelled"
         async with async_session() as db:
-            db.add(turn)
+            # A late worker must never reopen a closed branch after the slot expires.
+            saved = await db.get(Turn, turn.id, with_for_update=True)
+            if not saved or mode(saved) != mode(turn):
+                raise HTTPException(409, "Диалог уже закрыт")
+            saved.status = turn.status
+            saved.answer = turn.answer
+            saved.actions = turn.actions
+            saved.usage = turn.usage
             await db.commit()
     return view(turn)
 
@@ -260,6 +340,7 @@ async def confirm(
         )
         if not turn or not action:
             raise HTTPException(404, "Предложение не найдено")
+        require_mode(turn, resolve(PLATERRA.id, user, org))
         if action.get("created"):
             return view(turn)
         if datetime.now(UTC) - turn.started.replace(tzinfo=UTC) > timedelta(minutes=15):

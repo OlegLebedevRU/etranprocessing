@@ -9,15 +9,16 @@ import { linkedDevice } from "../../utils/deviceSelection";
 import { TerminalPanel, useTerminalPanel, type Directory } from "../devices/TerminalPanel";
 import { systemOf } from "../devices/DeviceConsoleTab";
 import { RemoteChecks } from "./RemoteChecks";
+import { extensionInput, type AssistantExtension } from "./extensions";
 import "./assistant.css";
 
 type Action = {
-  kind: string; device?: number; version?: number; loaded?: number; name?: string; groups?: number;
+  kind: string; extension_id?: string; device?: number; version?: number; loaded?: number; name?: string; groups?: number;
   services?: number; created?: number; created_name?: string; assigned?: boolean; period?: { start: string; end: string };
-  license?: string; certificate?: string; l4desk_paid_until?: string;
+  license?: string; certificate?: string;
 };
-type Turn = { id: string; thread: string; started: string; prompt: string; answer: string; actions: Action[] };
-type History = { enabled: boolean; classic: boolean; turns: Turn[] };
+type Turn = { extension_id: string | null; extension_version: number | null; archived: boolean; id: string; thread: string; started: string; prompt: string; answer: string; actions: Action[] };
+type History = { enabled: boolean; extensions: AssistantExtension[]; turns: Turn[] };
 type Stats = { messages: number; done: number; attempts: number; input: number; output: number; unknown: number };
 const formatDate = (s?: string) => s ? new Date(s).toLocaleString("ru-RU") : "нет данных";
 function problem(error: unknown) {
@@ -71,7 +72,7 @@ function Workspace({ org, session, admin, profile }: { profile: NavigationProfil
             settings.subscription?.allowed !== false && systemOf(selected) === "windows"} /> :
         <section className="ai-welcome"><RobotOutlined /><h2>{error || (!directory ? "Загрузка устройств…" :
           selected === undefined ? "Выберите устройство" : "Устройство недоступно")}</h2>
-          <p>{profile === "classic" ? "Проверьте сроки, разберите отчёт или создайте копию меню." : "Проверьте срок сертификата или начните диагностику Windows."} Действия зависят от прав и состояния терминала.</p>
+          <p>Проверьте срок сертификата или начните диагностику Windows. Для работы с приложениями выберите расширение в чате.</p>
           <button onClick={error ? () => refresh(n => n + 1) : panel.find}>{error ? "Повторить" : "Найти устройство · Ctrl K"}</button>
         </section>}
     </div>
@@ -98,11 +99,14 @@ function Usage({org}: {org:number}) {
 }
 
 type Device = { profile: NavigationProfile; number: number; org: number; session: string; sn: string; remote: boolean; os: string; online: boolean };
-function Chat(device: Device) {
+export function Chat(device: Device) {
   const {number,org,online,os,profile} = device;
   const url = "/ai/devices/" + number;
   const [data,setData] = useState<History>();
   const [thread,select] = useState(() => crypto.randomUUID() as string);
+  const [extensionId, setExtension] = useState<string | null>(null);
+  const [picker, setPicker] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
   const [prompt,compose] = useState("");
   const [pending,setPending] = useState("");
   const [error,fail] = useState("");
@@ -112,24 +116,71 @@ function Chat(device: Device) {
   const request = useRef<AbortController | null>(null);
   const turns = data?.turns.filter(t => t.thread === thread) ?? [];
   const threads = Array.from(new Map(data?.turns.map(t => [t.thread,t])).values()).reverse();
+  const catalog = data?.extensions ?? [];
+  const active = catalog.find(item => item.id === extensionId && !item.denial);
+  const archived = turns.some(t => t.archived !== false) || (!!extensionId && !active);
+  const draft = extensionInput(prompt, catalog);
+  const showPicker = picker || draft.mentioned;
+  const config = active?.functions.includes("config");
+  const quick = active?.examples ?? ["Когда истекает сертификат?", "Проверь состояние дисков и памяти Windows", "Как разобраться с медленной работой Windows?", "Как проверить причины разрывов связи?"];
   useEffect(() => {
     const controller = new AbortController();
     fail("");
     client.get<History>(url,{params:{org_id:org,profile},signal:controller.signal})
-      .then(r => { if (!controller.signal.aborted) { setData(r.data); select(r.data.turns.at(-1)?.thread ?? crypto.randomUUID()); } })
+      .then(r => { if (!controller.signal.aborted) { setData(r.data); setRemote(undefined); } })
       .catch(e => { if (!controller.signal.aborted) fail(problem(e)); });
     return () => { controller.abort(); request.current?.abort(); };
   },[url,org,reload,profile]);
   useEffect(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; },[thread, turns.length, pending, remote]);
-  function switchChat(id:string) { select(id); compose(""); fail(""); setRemote(undefined); }
+  function switchChat(id: string, extension: string | null = null, text = "") {
+    select(id); setExtension(extension); compose(text); fail(""); setRemote(undefined); setPicker(false);
+  }
+
+  function choose(item: AssistantExtension, text = draft.question) {
+    if (item.denial || request.current) return;
+    if (active?.id !== item.id || archived) switchChat(crypto.randomUUID(), item.id, text);
+    else { compose(text); setPicker(false); }
+    input.current?.focus();
+  }
+
+  async function disconnect() {
+    if (!data || request.current) return;
+    setRemote(undefined);
+    if (!turns.length) { switchChat(crypto.randomUUID()); return; }
+    const controller = new AbortController();
+    request.current = controller;
+    setPending("Закрываю диалог…");
+    try {
+      await client.post(url + "/threads/" + thread + "/close", {}, {params:{org_id:org,profile},signal:controller.signal});
+      if (controller.signal.aborted) return;
+      setData({...data, turns:data.turns.map(t => t.thread === thread ? {...t,archived:true,actions:[]} : t)});
+      switchChat(crypto.randomUUID());
+    } catch (e) { if (!controller.signal.aborted) fail(problem(e)); }
+    finally { request.current = null; setPending(""); }
+  }
+
   async function submit(text:string, clone?:{id:string;name:string;assign:boolean}) {
-    if (request.current || !data?.enabled || !text.trim()) return;
+    if (request.current || !data?.enabled || !text.trim() || archived) return;
+    let targetThread = thread;
+    let extension = extensionId;
+    if (!clone && draft.mentioned) {
+      if (!draft.selected || draft.selected.denial) {
+        fail(draft.selected?.denial ?? "Выберите расширение из списка.");
+        return;
+      }
+      extension = draft.selected.id;
+      if (extension !== extensionId) targetThread = crypto.randomUUID();
+      text = draft.question;
+      switchChat(targetThread, extension, text);
+      if (!text) { input.current?.focus(); return; }
+    }
+    setPicker(false);
     const controller = new AbortController();
     request.current = controller;
     setPending(clone ? "Создание копии…" : text); fail("");
     try {
       const r = await client.post<Turn>(clone ? url + "/clone/" + clone.id : url,
-        clone ? {name:clone.name,assign:clone.assign} : {id:crypto.randomUUID(),thread,sn:device.sn,prompt:text.trim()},
+        clone ? {name:clone.name,assign:clone.assign} : {id:crypto.randomUUID(),thread:targetThread,extension_id:extension,sn:device.sn,prompt:text.trim()},
         {params:{org_id:org,profile},signal:controller.signal,timeout:70000});
       if (controller.signal.aborted) return;
       setData({...data,turns:clone ? data.turns.map(t => t.id===clone.id ? r.data : t) : [...data.turns,r.data]});
@@ -137,52 +188,69 @@ function Chat(device: Device) {
     } catch (e) { if (!controller.signal.aborted) fail(problem(e)); }
     finally { request.current = null; setPending(""); }
   }
-  const classic = profile === "classic" && data?.classic === true;
-  const quick = classic ? ["Когда истекают лицензия и сертификат?",
-    "Покажи платежи по дням за последние 7 дней", "Когда была последняя инкассация за месяц?",
-    "Создай копию текущего меню", "Сравни меню с терминалом №"] : ["Когда истекает сертификат?", "Проверь состояние дисков и памяти Windows", "Как разобраться с медленной работой Windows?", "Как проверить причины разрывов связи?"];
   return <section className="ai-chat">
     <div className="ai-tools">
       <span>{online ? "В сети" : "Нет подтверждения связи"} · {os || "ОС неизвестна"}</span>
       <HistoryOutlined />
-      <select aria-label="История диалогов" disabled={!!pending} value={thread} onChange={e=>switchChat(e.target.value)}>
+      <select aria-label="История диалогов" disabled={!!pending} value={thread} onChange={e=>switchChat(e.target.value, threads.find(t=>t.thread===e.target.value)?.extension_id)}>
         {!turns.length && <option value={thread}>Новый диалог</option>}
-        {threads.map(t => <option key={t.thread} value={t.thread}>{formatDate(t.started)} · {t.prompt.slice(0,42)}</option>)}
+        {threads.map(t => <option key={t.thread} value={t.thread}>{t.archived ? "Архив · " : ""}{catalog.find(x=>x.id===t.extension_id)?.title ?? (t.extension_version ? "Базовый" : "Ранее")} · {formatDate(t.started)} · {t.prompt.slice(0,42)}</option>)}
       </select>
       <button disabled={!!pending} onClick={()=>switchChat(crypto.randomUUID())}><PlusOutlined /> Новый чат</button>
-      <button disabled={!!pending} aria-label="Обновить историю" onClick={()=>refresh(n=>n+1)}><ReloadOutlined /></button>
+      <button disabled={!!pending} aria-label="Обновить историю" onClick={()=>{setRemote(undefined);setData(undefined);refresh(n=>n+1);}}><ReloadOutlined /></button>
     </div>
     <div className="ai-flow" ref={scroll} role="log">
       {!data && !error && <p>Загрузка истории…</p>}
-      {data && !turns.length && <><h2>Чем помочь с терминалом №{number}?</h2>
+      {data && !turns.length && <><h2>{active ? active.title : "Чем помочь с устройством №"+number+"?"}</h2>
+        <p className="ai-topic">{active?.description ?? "Доступны диагностика Windows и срок сертификата. Для работы с приложением выберите расширение."}</p>
         <div className="ai-quick">{quick.map(q => <button key={q} onClick={()=>compose(q)} disabled={!!pending}>{q}</button>)}</div></>}
       {turns.map(t => <article key={t.id}>
         <div className="ai-question">{t.prompt}</div>
         <small>AI Assistant · {formatDate(t.started)}</small>
         <div className="ai-answer">{t.answer}</div>
-        {t.actions.filter(a => classic || a.kind==="disk" || a.kind==="certificate").map((a,i) => <div className="ai-info" key={i}>
+        {t.actions.filter(a => !archived && (active?.functions.includes(a.kind) || ["disk","certificate","suggest"].includes(a.kind))).map((a,i) => <div className="ai-info" key={i}>
+          {a.kind==="suggest" && catalog.filter(x=>x.id===a.extension_id && !x.denial).map(x=>
+            <button key={x.id} disabled={!!pending} onClick={()=>choose(x,t.prompt)}>Подключить {x.title} и перенести вопрос</button>)}
           {a.kind==="clone" && <Clone action={a} number={number} disabled={!!pending || !data?.enabled}
             accept={(name,assign)=>submit(name,{id:t.id,name,assign})} />}
           {a.kind==="menu" && <MenuSummary action={a}/>}
           {a.kind==="certificate" && <>Сертификат · {formatDate(a.certificate)}</>}
-          {a.kind==="expiry" && <>{a.l4desk_paid_until && <>Подписка L4Desk · {formatDate(a.l4desk_paid_until)}<br/></>}Лицензия · {formatDate(a.license)}<br/>Сертификат · {formatDate(a.certificate)}</>}
+          {a.kind==="expiry" && <>Лицензия · {formatDate(a.license)}<br/>Сертификат · {formatDate(a.certificate)}</>}
           {a.period && <>{({payments:"Платежи",balance:"Баланс",inkass:"Инкассации"} as Record<string,string>)[a.kind]} · {a.period.start} — {a.period.end}</>}
           {(a.kind==="disk" || a.kind==="config") && <button disabled={!device.remote} onClick={()=>setRemote(a.kind as "disk"|"config")}>{a.kind==="disk" ? "Проверка диска" : "Просмотр конфигурации"}</button>}
         </div>)}
       </article>)}
       {pending && <><div className="ai-question">{pending}</div><p role="status">Обрабатываю запрос…</p></>}
-      {remote && (remote==="disk" || classic) && <RemoteChecks key={remote} {...device} mode={remote} close={()=>setRemote(undefined)} compose={compose} />}
+      {remote && !archived && (remote==="disk" || config) && <RemoteChecks thread={thread} extensionId={active?.id} key={remote} {...device} mode={remote} close={()=>setRemote(undefined)} compose={compose} />}
     </div>
     {error && <div role="alert">{error}</div>}
     <div className="ai-compose">
-      {data && device.remote && <div><button onClick={()=>setRemote("disk")}>Диагностика Windows</button>
-        {classic && <button onClick={()=>setRemote("config")}>Конфигурация</button>}</div>}
+      {archived ? <div>Архив · только чтение <button onClick={()=>switchChat(crypto.randomUUID())}>Начать новый диалог</button></div> : <>
+      {data && <div className="ai-modes">
+        <button disabled={!!pending || !catalog.length} aria-expanded={showPicker} onClick={()=>{
+          if (draft.mentioned) compose(draft.question);
+          setPicker(!showPicker);
+        }}><PlusOutlined /> Расширения</button>
+        {active && <button className="ai-module" disabled={!!pending} onClick={()=>void disconnect()}
+          aria-label={"Отключить "+active.title} title="Закрыть диалог и отменить неподтверждённые действия">{active.title} ×</button>}
+        {device.remote && <><button onClick={()=>setRemote("disk")}>Диагностика Windows</button>
+        {config && <button onClick={()=>setRemote("config")}>Конфигурация</button>}</>}
+      </div>}
+      {showPicker && <div className="ai-catalog" aria-label="Каталог расширений">
+        {draft.matches.map(item=><button type="button" key={item.id} disabled={!!pending || !!item.denial}
+          aria-pressed={item.id===extensionId} onClick={()=>choose(item)}>
+          <strong>@{item.title}</strong><span>{item.description}</span>
+          {item.denial && <small>{item.denial}</small>}
+        </button>)}
+        {!draft.matches.length && <span>Неизвестное расширение. Введите @ для просмотра каталога.</span>}
+      </div>}
       {data && !data.enabled ? <p>Облачная модель пока не подключена для этой организации.</p> :
-      <><div><textarea rows={2} placeholder="Задайте вопрос об устройстве" aria-label="Сообщение" maxLength={2000}
-        value={prompt} disabled={!data || !!pending} onChange={e=>compose(e.target.value)}
-        onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void submit(prompt);}}}/>
+      <><div><textarea ref={input} rows={2} placeholder="Задайте вопрос или введите @ для выбора расширения" aria-label="Сообщение" maxLength={2000}
+        value={prompt} disabled={!data || !!pending} onChange={e=>{compose(e.target.value); setPicker(false);fail("");}}
+        onKeyDown={e=>{if(e.key==="Escape" && showPicker){compose(draft.question);setPicker(false);}
+          if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void submit(prompt);}}}/>
         <button className="ai-primary" onClick={()=>void submit(prompt)} disabled={!prompt.trim() || !!pending || !data} aria-label="Отправить"><SendOutlined /></button></div>
-        <small>Вопрос и сводки передаются в Yandex AI Studio. Не вводите секреты и персональные данные.</small></>}
+        <small>Вопрос и сводки передаются в Yandex AI Studio. Не вводите секреты и персональные данные.</small></>}</>}
     </div>
   </section>;
 }

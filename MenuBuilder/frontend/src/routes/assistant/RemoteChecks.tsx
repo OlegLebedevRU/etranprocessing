@@ -5,10 +5,11 @@ import type { FmEntry } from "../../api/fileManager";
 
 type Props = {
   mode: "disk" | "config"; number: number; sn: string; org: number; session: string;
+  thread: string; extensionId?: string; profile: string;
   compose: (text: string) => void; close: () => void;
 };
 
-export function RemoteChecks({mode, number, sn, org, session, compose, close}: Props) {
+export function RemoteChecks({mode, thread, extensionId, profile, number, sn, org, session, compose, close}: Props) {
   const [root, setRoot] = useState(roots[0]);
   const [files, list] = useState<FmEntry[]>();
   const [more, setMore] = useState(false);
@@ -26,7 +27,7 @@ export function RemoteChecks({mode, number, sn, org, session, compose, close}: P
       if (mode === "disk") show(await diskHealth(number, sn, org, session, c.signal));
       else {
         const access = await client.get<{sn: string}>("/ai/devices/" + number + "/config-access", {
-          params: {org_id: org, profile: "classic"}, signal: c.signal,
+          params: {org_id: org, profile, thread, extension_id: extensionId}, signal: c.signal,
         });
         if (access.data.sn !== sn) throw Error("device changed");
         const data = await inspectConfig(number, root, c.signal, name);
