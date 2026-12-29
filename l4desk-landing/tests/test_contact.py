@@ -9,6 +9,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "contact"))
 spec = importlib.util.spec_from_file_location(
     "contact_server", pathlib.Path(__file__).parents[1] / "contact/server.py"
 )
+assert spec is not None and spec.loader is not None
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
 
@@ -28,6 +29,18 @@ class ContactTests(unittest.TestCase):
             "request_id": str(uuid.uuid4()),
             "consent": True,
         }
+
+    def test_landing_topics_match_relay(self):
+        html = (pathlib.Path(__file__).parents[1] / "site/index.html").read_text(encoding="utf-8")
+        for topic in server.TOPICS:
+            with self.subTest(topic=topic):
+                self.assertIn(f'data-preview-topic="{topic}"', html)
+                self.assertEqual(
+                    server.validate_form({**self.data, "topic": topic})["topic"], topic
+                )
+        self.assertEqual(html.count("data-preview-topic="), len(server.TOPICS))
+        with self.assertRaises(server.ContactError):
+            server.validate_form({**self.data, "topic": "unexpected"})
 
     def test_captcha_failure_never_sends(self):
         with (

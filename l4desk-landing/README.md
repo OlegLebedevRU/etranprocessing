@@ -4,6 +4,7 @@
 и небольшой внутренний Python 3.14 relay для формы обращений.
 
 Источники текста и визуала:
+- [Текущий лендинг поддержки, сценарии, видео и порядок проверки](materials/briefs/support.md)
 - [редакционный бриф](materials/briefs/l4desk-landing-plan.md)
 - [визуальный бриф](materials/briefs/l4desk-landing-visual-addendum.md)
 - оригиналы скриншотов и иллюстраций — [materials/](materials/README.md); оптимизированные копии в `site/images/`

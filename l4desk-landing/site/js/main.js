@@ -68,6 +68,16 @@
     });
   });
 
+  const inquiries = {
+    custom: 'Хотим разработать ИИ-ассистента под наше ПО и регламенты поддержки.',
+    '1c': 'Интересует расширение ИИ-ассистента для диагностики обмена данными в 1С.',
+    print: 'Хотим автоматизировать диагностику печати на ПК клиентов.',
+    it: 'Хотим проверять версии и ошибки запуска приложения после обновлений.',
+    vendor: 'Интересует расширение для диагностики обмена данными нашего приложения.',
+    cameras: 'Хотим обсудить подключение IP-камер и сбор снимков по событиям.',
+    enterprise: 'Интересует установка L4Desk на корпоративном сервере.',
+  };
+  const inquiryTopics = { cameras: 'IP-камеры', enterprise: 'Сервер компании' };
   const form = document.getElementById("contact-form");
   const previewButton = document.getElementById("preview-interest");
   const status = document.getElementById("form-status");
@@ -191,7 +201,7 @@
 
   const names = {
     desk: 'Рабочий стол', console: 'Консоль', files: 'Файловый менеджер',
-    mcp: 'ИИ-ассистент и L4MCP', cameras: 'Видеостена камер', screens: 'Видеостена экранов',
+    mcp: 'Внешний ИИ через L4MCP', assistant: 'Встроенный ИИ-ассистент', cameras: 'Видеостена камер', screens: 'Видеостена экранов',
   };
   const walls = {
     cameras: ['Рампа 02', 'Склад А', 'Упаковка', 'Въезд'],
@@ -215,9 +225,15 @@
     image.src = src(name);
     image.alt = names[name] + ' · демонстрационный пример';
   }
+  const sceneNotes = {
+    desk: 'Пример сеанса · экран диспетчера',
+    console: 'Пример сеанса · проверка службы печати',
+    assistant: 'Чат в портале · демонстрационные данные',
+  };
   scenes.forEach(scene => scene.onclick = () => {
     scenes.forEach(item => item.setAttribute('aria-pressed', String(scene === item)));
     setPreview(hero, scene.dataset.scene);
+    document.querySelector('.scene-note').textContent = sceneNotes[scene.dataset.scene];
   });
   function selectFeature(name) {
     for (const article of panels) {
@@ -248,7 +264,7 @@
     if (panel) selectFeature(panel.dataset.panel);
   };
   selectWall(document.querySelector('button[data-wall][aria-pressed="true"]').dataset.wall);
-  selectFeature('desk');
+  selectFeature('console');
   selectHash();
   window.addEventListener('hashchange', selectHash);
 
@@ -274,13 +290,13 @@
     const video = document.createElement('video');
     video.controls = true;
     video.playsInline = true;
-    video.poster = 'images/studio/overview.jpg' + mediaVersion;
-    video.src = 'images/studio/overview-23.mp4' + mediaVersion;
+    video.poster = 'images/studio/support-tour.jpg' + mediaVersion;
+    video.src = 'images/studio/support-tour.mp4' + mediaVersion;
     const track = document.createElement('track');
     track.kind = 'captions';
     track.srclang = 'ru';
     track.label = 'Русский';
-    track.src = 'images/studio/overview-23.vtt' + mediaVersion;
+    track.src = 'images/studio/support-tour.vtt' + mediaVersion;
     video.append(track);
     show('L4Desk · обзор сервиса', video);
     video.play().catch(() => { /* The native play control remains available. */ });
@@ -294,14 +310,36 @@
     media.querySelector('video')?.pause();
     media.replaceChildren();
   });
-  document.getElementById('enterprise').onclick = () => {
-    const message = form.elements.namedItem('message');
-    if (!message.value.trim()) {
-      message.value = 'Интересует установка L4Desk на корпоративном сервере. ';
+  const cases = document.querySelectorAll('[data-case]');
+  cases.forEach(button => button.addEventListener('click', () => {
+    cases.forEach(item => {
+      item.setAttribute('aria-pressed', String(item === button));
+      document.getElementById(item.getAttribute('aria-controls')).hidden = item !== button;
+    });
+  }));
+
+  const message = form.elements.namedItem('message');
+  let suggestion = '';
+  previewOptions.forEach(option => option.addEventListener('click', () => {
+    if (suggestion && message.value === suggestion) {
+      message.value = '';
+      suggestion = '';
+    }
+    form.dispatchEvent(new Event('input'));
+  }));
+  document.querySelectorAll('[data-inquiry]').forEach(link => link.addEventListener('click', () => {
+    const key = link.dataset.inquiry;
+    const topic = inquiryTopics[key] || 'ИИ-ассистент под заказ';
+    const option = previewOptions.find(item => item.dataset.previewTopic === topic);
+    if (!option || option.disabled) return;
+    if (!option.classList.contains('is-active')) option.click();
+    if (!message.value.trim() || message.value === suggestion) {
+      suggestion = inquiries[key] + ' ';
+      message.value = suggestion;
       message.dispatchEvent(new Event('input', { bubbles: true }));
     }
-    goal('enterprise_interest');
-  };
+    goal(key === 'enterprise' ? 'enterprise_interest' : key === 'cameras' ? 'camera_interest' : 'custom_ai_interest');
+  }));
 })();
 
 // Same-origin performance sample. No URL, referrer, identifiers or cookies.
