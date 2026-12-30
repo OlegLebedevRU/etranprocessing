@@ -752,6 +752,7 @@ async def test_email_delivery_adapter_constructs_safe_link():
     adapter = EmailDeliveryAdapter(email_client=mock_email_client)
 
     await adapter.send_confirmation_email(
+        session=cast(Any, FakeAsyncSession()),
         email="test@leo4.ru",
         token="tok_12345",
         frontend_base_url="https://leo4.ru",
@@ -764,3 +765,46 @@ async def test_email_delivery_adapter_constructs_safe_link():
     assert "tok_12345" in kwargs["message"]
     assert "https://leo4.ru/register/confirm?" in kwargs["message"]
     assert "return_url=%2Fcustom_dashboard" in kwargs["message"]
+
+
+@pytest.mark.anyio
+async def test_portal_origin_and_mail_audit(monkeypatch):
+    monkeypatch.setattr(settings, "frontend_base_url", "")
+    monkeypatch.setattr(
+        settings,
+        "cors_origins",
+        [
+            "https://portal.example.org",
+            "https://portal.example.org:3000",
+            "http://insecure.example.org:3000",
+            "https://*.example.org:3000",
+        ],
+    )
+    db = FakeAsyncSession()
+    client = AsyncMock()
+    client.send_email.return_value = {"status": "sent", "postbox_message_id": "mail-1"}
+    adapter = EmailDeliveryAdapter(client)
+    await adapter.send_confirmation_email(
+        session=cast(Any, db),
+        email="owner@example.org",
+        token="sample",
+    )
+    assert (
+        "https://portal.example.org:3000/register/confirm?token=sample"
+        in client.send_email.call_args.kwargs["message"]
+    )
+    assert db.added[-1].postbox_message_id == "mail-1"
+    assert db.added[-1].status == "sent"
+    settings.cors_origins.append("https://other.example.org:3000")
+    await adapter.send_confirmation_email(
+        session=cast(Any, db), email="owner@example.org", token="sample"
+    )
+    client.send_email.assert_awaited_once()
+    assert db.added[-1].status == "failed"
+    monkeypatch.setattr(settings, "frontend_base_url", "https://chosen.example.org/")
+    assert settings.email_frontend_url == "https://chosen.example.org"
+    client.send_email.side_effect = TimeoutError("private message")
+    await adapter.send_confirmation_email(
+        session=cast(Any, db), email="owner@example.org", token="sample"
+    )
+    assert db.added[-1].error_message == "TimeoutError"

@@ -1003,7 +1003,7 @@ class HubService:
         # 1. Registration Node
         if reg_row:
             reg_mismatch = (
-                reg_row.consumed_at is None and reg_row.expires_at < datetime.now(UTC)
+                reg_row.consumed_at is None and reg_row.expires_at <= datetime.now(UTC)
             )
             if reg_mismatch:
                 mismatches.append("REGISTRATION_EXPIRED_UNCONSUMED")
@@ -1015,11 +1015,12 @@ class HubService:
                 mismatch_code="REGISTRATION_EXPIRED_UNCONSUMED"
                 if reg_mismatch
                 else None,
-                details=f"Email: {reg_row.email_normalized}, Tenant: {reg_row.tenant_id}, Status: {'consumed' if reg_row.consumed_at else 'pending'}",
+                details=f"Email: {reg_row.email_normalized}, Tenant: {reg_row.tenant_id}, Status: {'consumed' if reg_row.consumed_at else 'expired' if reg_mismatch else 'pending'}",
                 fact={
                     "id": reg_row.id,
                     "email": reg_row.email_normalized,
                     "tenant_id": reg_row.tenant_id,
+                    "expires_at": reg_row.expires_at.isoformat(),
                     "created_at": reg_row.created_at.isoformat()
                     if reg_row.created_at
                     else None,

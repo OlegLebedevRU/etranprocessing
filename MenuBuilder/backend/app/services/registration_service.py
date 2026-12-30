@@ -11,11 +11,13 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import Org, OrgBillingSettings, OrgStatus, User
+from app.models import EmailLog, Org, OrgBillingSettings, OrgStatus, User
 from app.models_l4desk import (
     L4DeskAuditEvent,
     L4DeskMembership,
@@ -192,8 +194,9 @@ class EmailDeliveryAdapter:
         token: str,
         frontend_base_url: str | None = None,
         return_url: str | None = None,
+        session: AsyncSession,
     ) -> None:
-        base_url = (frontend_base_url or settings.frontend_base_url).rstrip("/")
+        base_url = (frontend_base_url or settings.email_frontend_url).rstrip("/")
         query_params = {"token": token}
         if return_url and return_url != "/monitoring":
             query_params["return_url"] = return_url
@@ -212,16 +215,37 @@ class EmailDeliveryAdapter:
             f"---\n"
             f"Команда L4Desk"
         )
+        entry = EmailLog(device_id="l4desk-auth", recipients=email, subject=subject)
         try:
-            await self.email_client.send_email(
+            if not base_url:
+                raise ValueError("Missing or ambiguous portal URL")
+            result = await self.email_client.send_email(
                 device_id="l4desk-auth",
                 recipients=[email],
                 subject=subject,
                 message=body,
             )
-        except Exception as exc:  # noqa: BLE001
-            # Email delivery failure is logged; registration token remains valid for resend
-            logger.warning("Failed to deliver registration email to %s: %s", email, exc)
+            entry.status = str(result.get("status", "sent"))[:50]
+            entry.postbox_message_id = result.get("postbox_message_id")
+        except (
+            httpx.HTTPError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            # Keep the anti-enumeration response. Never persist the body or token.
+            entry.status = "failed"
+            entry.error_message = (
+                type(exc).__name__ if base_url else "missing_frontend_url"
+            )
+            logger.warning("Registration email failed (%s)", entry.error_message)
+        try:
+            session.add(entry)
+            await session.commit()
+        except (SQLAlchemyError, OSError, TimeoutError) as exc:
+            await session.rollback()
+            logger.warning("Registration email audit failed (%s)", type(exc).__name__)
 
 
 email_delivery_adapter = EmailDeliveryAdapter()
@@ -313,6 +337,7 @@ class RegistrationService:
 
             # Deliver confirmation email
             await self.email_adapter.send_confirmation_email(
+                session=self.session,
                 email=email_normalized,
                 token=raw_token,
                 return_url=safe_return_url,
@@ -362,6 +387,7 @@ class RegistrationService:
 
         # Deliver email
         await self.email_adapter.send_confirmation_email(
+            session=self.session,
             email=email_normalized,
             token=raw_token,
             return_url=safe_return_url,
@@ -426,6 +452,7 @@ class RegistrationService:
         await self.session.commit()
 
         await self.email_adapter.send_confirmation_email(
+            session=self.session,
             email=email_normalized,
             token=raw_token,
             return_url=safe_return_url,

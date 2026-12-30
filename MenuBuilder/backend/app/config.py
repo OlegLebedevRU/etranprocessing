@@ -1,4 +1,5 @@
 import json
+import re
 from contextlib import suppress
 from typing import Literal
 
@@ -152,7 +153,19 @@ class Settings(BaseSettings):
     serverless_email_gateway_url: str = (
         "https://d5dbnvm0kd5ames2tb0o.apigw.yandexcloud.net"
     )
-    frontend_base_url: str = "https://leo4.ru"
+    frontend_base_url: str = ""
+
+    @property
+    def email_frontend_url(self) -> str:
+        if self.frontend_base_url.strip():
+            return self.frontend_base_url.strip().rstrip("/")
+        # Only the dedicated portal listener. Never use request headers or return_url.
+        portals = {
+            origin.rstrip("/")
+            for origin in self.cors_origins
+            if re.fullmatch(r"https://[a-zA-Z0-9.-]+:3000/?", origin)
+        }
+        return portals.pop() if len(portals) == 1 else ""
 
     # Leo4 IoT Platform Provisioning & Internal API
     leo4_internal_api_base_url: str = ""

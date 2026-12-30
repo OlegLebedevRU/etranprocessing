@@ -1527,8 +1527,12 @@ export default function AdminHubPage() {
                         <Space>
                           <span>{step.label}</span>
                           {node.present ? (
-                            node.mismatch ? (
+                            node.mismatch_code === "REGISTRATION_EXPIRED_UNCONSUMED" ? (
+                              <Tag color="error">Ссылка истекла</Tag>
+                            ) : node.mismatch ? (
                               <Tag color="error">MISMATCH</Tag>
+                            ) : step.key === "registration" && !node.fact?.consumed_at ? (
+                              <Tag color="processing">Ожидает подтверждения</Tag>
                             ) : (
                               <Tag color="success">Подтвержден</Tag>
                             )

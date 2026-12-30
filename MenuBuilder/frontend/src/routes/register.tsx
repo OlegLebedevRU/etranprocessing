@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { watchRegistrationView } from "../utils/registrationView";
 import { AuthCaptcha } from "../components/AuthCaptcha";
 import { Link, useSearchParams } from "react-router";
 import {
@@ -35,6 +36,8 @@ import {
 const { Title, Text, Paragraph } = Typography;
 
 export default function RegisterPage() {
+  const viewSent = useRef(false);
+  useEffect(() => watchRegistrationView(viewSent), []);
   const [searchParams] = useSearchParams();
   const rawReturnUrl = searchParams.get("return_url") || "/monitoring";
   // Safe relative return url guard
@@ -249,7 +252,7 @@ export default function RegisterPage() {
             title="Проверьте вашу почту"
             subTitle={
               <Paragraph style={{ fontSize: 14 }}>
-                Мы отправили ссылку для подтверждения на адрес <strong>{successEmail}</strong>.
+                Если адрес <strong>{successEmail}</strong> ещё не зарегистрирован, проверьте входящие и папку «Спам».
                 Пожалуйста, перейдите по ссылке в письме, чтобы подтвердить email и активировать организацию.
               </Paragraph>
             }

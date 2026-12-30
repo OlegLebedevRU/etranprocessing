@@ -495,15 +495,18 @@ async def request_email_verification(
     await db.commit()
 
     # Build email body and link
-    frontend_base = settings.frontend_base_url.rstrip("/")
-    verification_link = f"{frontend_base}/settings/verify-email?token={raw_token}"
+    frontend_base = settings.email_frontend_url
+    link_line = (
+        f"Или перейдите по ссылке:\n{frontend_base}/settings/verify-email?token={raw_token}\n\n"
+        if frontend_base
+        else ""
+    )
 
     message = (
         f"Здравствуйте!\n\n"
         f"Для подтверждения адреса электронной почты организации «{org.org_name}» в системе etranprocessing используйте код:\n\n"
         f"    {otp_code}\n\n"
-        f"Или перейдите по ссылке:\n"
-        f"{verification_link}\n\n"
+        f"{link_line}"
         f"Код и ссылка действительны в течение 24 часов.\n"
         f"Если вы не запрашивали подтверждение email, проигнорируйте это письмо.\n"
     )
