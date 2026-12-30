@@ -284,6 +284,10 @@ producer04560ca was already reachable. Report hash matches its candidate;
 original immutable SHAs/verdicts preserved. No code, env, rotation or deployment.
 See [consolidation handoff](../tasks/completed/2026-10-01-server-stack-consolidation.md).
 
+## Регистрация L4Desk · 2026-12-30
+
+В production с `ffd32d4` адрес ссылок задаёт `FRONTEND_BASE_URL` или единственный настроенный HTTPS origin на порту 3000 в `CORS_ORIGINS`. Ответ шлюза хранится в `email_logs`. Подтверждение проверяется по `consumed_at` и владельцу. [Браузерная проверка и почасовой отчёт](../../MenuBuilder/e2e/registration.md) · [Результаты выпуска](../tasks/completed/2026-12-30-registration.md).
+
 ## Назначение
 Пользовательский портал, tenant/admin flows, billing, BFF управления терминалами.
 
