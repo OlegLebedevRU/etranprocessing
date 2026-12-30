@@ -647,7 +647,9 @@ async def test_api_register_validation_errors():
 
 
 @pytest.mark.anyio
-async def test_api_register_and_confirm_flow_with_mocked_db():
+async def test_api_register_and_confirm_flow_with_mocked_db(monkeypatch):
+    welcome = AsyncMock()
+    monkeypatch.setattr("app.routers.registration.send_first_pc_guide", welcome)
     settings.l4desk_registration_enabled = True
     fake_session = FakeAsyncSession()
 
@@ -675,6 +677,7 @@ async def test_api_register_and_confirm_flow_with_mocked_db():
             assert resp.status_code == 200
             data = resp.json()
             assert data["status"] == "pending_confirmation"
+            welcome.assert_not_awaited()
             assert data["email"] == "api.owner@example.com"
             assert mock_send.called
 
@@ -699,6 +702,11 @@ async def test_api_register_and_confirm_flow_with_mocked_db():
             )
             assert reconfirm_resp.status_code == 200
             assert reconfirm_resp.json()["status"] == "already_confirmed"
+            welcome.assert_awaited_once_with(
+                "api.owner@example.com",
+                confirm_data["tenant_id"],
+                confirm_data["user_id"],
+            )
 
 
 # =============================================================================

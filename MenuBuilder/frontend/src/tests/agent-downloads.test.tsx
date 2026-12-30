@@ -17,6 +17,11 @@ it("offers the verified kit and checksum alongside setup for Windows and legacy 
     for (const href of [setup, zip, zip + ".sha256"]) expect(html).toContain(`href="${href}"`);
     expect(html).toContain("весь архив");
     expect(html).toContain("Для активации нужен интернет");
+    expect(html).toContain('href="/leo4-signing-root.cer"');
+    expect(html).toContain("Цифровые подписи");
+    expect(html).toContain("Журнал защиты");
+    expect(html).toContain("карантин");
+    expect(html).toContain("Не отключайте защиту");
   }
 });
 

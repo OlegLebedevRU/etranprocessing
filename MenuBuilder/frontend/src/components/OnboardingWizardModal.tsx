@@ -415,16 +415,20 @@ export default function OnboardingWizardModal({
                     2. Клиентский сертификат
                   </Text>
                   <div style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 8 }}>
-                    {readiness?.certificate === "consumed" || readiness?.certificate === "issued" ? (
+                    {readiness?.certificate === "consumed" ? (
                       <CheckCircleOutlined style={{ color: "#52c41a", fontSize: 18 }} />
                     ) : (
                       <ClockCircleOutlined style={{ color: "#1677ff", fontSize: 18 }} />
                     )}
                     <Text strong>
                       {readiness?.certificate === "consumed"
-                        ? "Сертификат установлен"
+                        ? "Сертификат выдан сервером"
                         : readiness?.certificate === "issued"
-                        ? "Сертификат выпущен"
+                        ? "PIN выдан, ожидаем активацию"
+                        : readiness?.certificate === "expired"
+                        ? "Срок PIN истёк"
+                        : readiness?.certificate === "failed"
+                        ? "Не удалось выдать PIN"
                         : "Ожидает ввода PIN"}
                     </Text>
                   </div>

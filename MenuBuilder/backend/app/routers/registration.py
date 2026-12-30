@@ -3,12 +3,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
+from app.services.first_pc_guide import send_first_pc_guide
 from app.services.registration_service import (
     InvalidTokenError,
     RateLimitError,
@@ -203,6 +204,7 @@ async def resend_confirmation_email(
 )
 async def confirm_email_and_provision_tenant(
     body: ConfirmRegistrationRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Verify email token and atomically create User (role=5), Tenant, Owner Membership, and Audit."""
@@ -212,7 +214,20 @@ async def confirm_email_and_provision_tenant(
             token=body.token,
             return_url=body.return_url,
         )
-        return ConfirmRegistrationResponse(**result)
+        response = ConfirmRegistrationResponse(**result)
+        if (
+            response.status == "confirmed"
+            and response.email
+            and response.tenant_id is not None
+            and response.user_id is not None
+        ):
+            background_tasks.add_task(
+                send_first_pc_guide,
+                response.email,
+                response.tenant_id,
+                response.user_id,
+            )
+        return response
     except InvalidTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

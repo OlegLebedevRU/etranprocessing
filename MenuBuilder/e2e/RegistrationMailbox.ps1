@@ -54,7 +54,7 @@ if ($Action -in 'New','Check','Confirm') {
 if ($Portal -notmatch '^https://[a-zA-Z0-9.-]+(:[0-9]+)?$') { throw 'Set the trusted HTTPS portal origin without a trailing slash.' }
 $originJson = ConvertTo-Json $Portal -Compress
 if ($Action -eq 'Confirm') {
-    $msg = $messages | Where-Object { $_.subject -like '*L4Desk*' } |
+    $msg = $messages | Where-Object { $_.subject -eq 'Подтверждение регистрации в L4Desk' } |
         Sort-Object createdAt -Descending | Select-Object -First 1
     if (-not $msg -or $msg.id -notmatch '^[a-zA-Z0-9_-]+$') { throw 'No confirmation message yet.' }
     $message = Invoke-TestMailbox "messages/$($msg.id)" $null $auth.token
