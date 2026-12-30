@@ -20,6 +20,11 @@ it("offers the verified kit and checksum alongside setup for Windows and legacy 
     expect(html).toContain('href="/leo4-signing-root.cer"');
     expect(html).toContain("Цифровые подписи");
     expect(html).toContain("Журнал защиты");
+    expect(html).toContain("скачивается редко");
+    expect(html).toContain("Не запускайте временный файл");
+    expect(html).toContain("Активировать сейчас");
+    expect(html).toContain("Confirm certificate replacement");
+    expect(html).toContain("Оставьте Force reissue выключенным");
     expect(html).toContain("карантин");
     expect(html).toContain("Не отключайте защиту");
   }

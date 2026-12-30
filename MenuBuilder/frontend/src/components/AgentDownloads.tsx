@@ -42,7 +42,7 @@ export default function AgentDownloads({ terminal }: { terminal: Installer }) {
                 Скачать установщик
               </Button>
               <div style={{ marginTop: 6 }}>
-                Запустите <strong>l4setup.exe</strong> на нужном ПК. Мастер скачает компоненты через интернет.
+                На нужном ПК проверьте подпись <strong>l4setup.exe</strong> перед запуском. Мастер скачает компоненты через интернет.
               </div>
             </div>
             {hasKit && (
@@ -63,9 +63,27 @@ export default function AgentDownloads({ terminal }: { terminal: Installer }) {
             )}
           </div>
           <Typography.Text strong>Для активации нужен интернет.</Typography.Text>{" "}
-          Подключите ПК к сети и введите PIN в окне активации. Если отложили этот шаг, откройте l4pin позже.
+          После установки нажмите «Активировать сейчас». Если отложили этот шаг, откройте l4pin через меню «Пуск».
           <details style={{ marginTop: 14 }}>
-            <summary style={{ cursor: "pointer", fontWeight: 500 }}>Как проверить подпись установщика</summary>
+            <summary style={{ cursor: "pointer", fontWeight: 500 }}>Куда ввести PIN при первом подключении</summary>
+            <p>
+              В Leo4 Certificate Installer укажите код в поле One-time PIN и нажмите Install certificate.
+              Оставьте Force reissue выключенным. После сообщения Certificate installed нажмите Close.
+            </p>
+            <p>
+              Даже на новом ПК может появиться Confirm certificate replacement. Проверьте, что список пуст
+              (No terminal certificates found). Если сертификаты уже есть, остановитесь и обратитесь к администратору.
+              Замена может удалить прежние сертификаты терминала.
+            </p>
+          </details>
+          <details style={{ marginTop: 14 }}>
+            <summary style={{ cursor: "pointer", fontWeight: 500 }}>Как проверить подпись и что означает «скачивается редко» в Edge</summary>
+            <p>
+              SmartScreen может предупредить о редкой загрузке даже при действительной подписи.
+              Это предупреждение о репутации файла. Установка корневого сертификата его не снимает.
+              Если загрузка приостановлена, попросите администратора проверить источник, SHA-256 и издателя.
+              Не запускайте временный файл.
+            </p>
             <p>
               В свойствах l4setup.exe откройте «Цифровые подписи». Проверьте издателя Leo4 Software Code Signing.
               Если подписи нет, она повреждена или издатель другой, не запускайте файл.

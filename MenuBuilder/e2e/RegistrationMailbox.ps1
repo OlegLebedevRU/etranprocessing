@@ -1,7 +1,7 @@
 # Windows / PowerShell 7. The test mailbox is hosted by https://www.duckmail.sbs/
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('New','Check','Fill','Confirm','Login')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('New','Check','Fill','Confirm','Login','Guide')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9_-]{1,48}$')][string]$Run,
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Session = 'registration',
     [string]$Portal = $env:FRONTEND_BASE_URL
@@ -44,15 +44,30 @@ if ($Action -eq 'New') {
 }
 $record = Import-Clixml -LiteralPath $file
 $address = $record.Mailbox.UserName
-if ($Action -in 'New','Check','Confirm') {
+if ($Action -in 'New','Check','Confirm','Guide') {
     $auth = Invoke-TestMailbox token @{address=$address;password=$record.Mailbox.GetNetworkCredential().Password}
     if (-not $auth.token) { throw 'Cannot authenticate mailbox.' }
     $messages = (Invoke-TestMailbox messages $null $auth.token).'hydra:member'
     Write-Output "DuckMail $address | messages: $(@($messages).Count) | DPAPI: $file"
-    if ($Action -ne 'Confirm') { return }
+    if ($Action -in 'New','Check') { return }
 }
 if ($Portal -notmatch '^https://[a-zA-Z0-9.-]+(:[0-9]+)?$') { throw 'Set the trusted HTTPS portal origin without a trailing slash.' }
 $originJson = ConvertTo-Json $Portal -Compress
+if ($Action -eq 'Guide') {
+    $welcome = @($messages | Where-Object { $_.subject -eq 'L4Desk — как подключить первый компьютер с Windows' })
+    if ($welcome.Count -ne 1 -or $welcome[0].id -notmatch '^[a-zA-Z0-9_-]+$') {
+        throw "Expected one welcome message, found $($welcome.Count)"
+    }
+    $body = (Invoke-TestMailbox "messages/$($welcome[0].id)" $null $auth.token).text
+    foreach ($item in @("$Portal/terminals","$Portal/leo4-signing-root.cer",'Leo4 Software Code Signing','Журнал защиты','l4pin')) {
+        if (!$body.Contains($item)) { throw "Missing guide content: $item" }
+    }
+    if ($body -notmatch '(?m)^https://[^\s?]+/l4setup\.exe\s*$' -or $body.Contains('/register/confirm')) {
+        throw 'Check installer URL or unexpected confirmation link in guide'
+    }
+    Write-Output 'Guide OK'
+    return
+}
 if ($Action -eq 'Confirm') {
     $msg = $messages | Where-Object { $_.subject -eq 'Подтверждение регистрации в L4Desk' } |
         Sort-Object createdAt -Descending | Select-Object -First 1

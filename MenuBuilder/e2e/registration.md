@@ -24,6 +24,7 @@ playwright-cli "-s=$session" open --headed --browser=msedge
 ```powershell
 & $helper -Run $run -Action Check
 & $helper -Run $run -Session $session -Action Confirm
+& $helper -Run $run -Action Guide
 & $helper -Run $run -Session $session -Action Login
 ```
 
@@ -35,6 +36,8 @@ Pop-Location
 ```
 
 Доступы к ящику и кабинету разделены и сохранены через DPAPI текущего пользователя в `%LOCALAPPDATA%\Platerra\RegistrationTests\<run>.xml`. Для повторного входа используйте тот же `-Run` и действие `Login` в открытой тестовой сессии. Для нового адреса измените `-Run`. Существующие файлы не перезаписываются. Ящик запрашивается с `expiresIn=0`, доступность внешнего провайдера и домена не гарантирована. Не переносите XML в репозиторий.
+
+Дождитесь второго письма перед `Guide`. Эта проверка ищет одно приветственное письмо, проверяет адрес кабинета и сертификата, наличие ссылки на установщик и подсказок по антивирусу. Она не открывает вложения. После входа перейдите к [проверке первого ПК](first-pc.md).
 
 ## Независимый счётчик
 
